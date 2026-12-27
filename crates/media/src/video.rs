@@ -17,6 +17,10 @@ use uxplay_server::player::Id;
 const LOAD_TIMEOUT: Duration = Duration::from_secs(20);
 /// The old playbin has no first quality, only a fixed speed in kbit/s: the best one is taken.
 const CONNECTION_SPEED: u64 = 20_000;
+/// A movement shorter than this is not worth a new loading, in seconds.
+const NEAR: f64 = 0.5;
+/// For this time after a movement, the same one again is only a repetition.
+const REPEATED: Duration = Duration::from_secs(2);
 
 /// Where the output of a video goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +57,10 @@ pub struct Video {
     playing: bool,
     /// Where to go when that becomes possible.
     pub seek: Option<f64>,
+    /// Where it is going, until it is there.
+    going: Option<f64>,
+    /// Where it went the last time, and when it was there.
+    went: Option<(f64, Instant)>,
     buffering: Buffering,
     download: Download,
     duration: Option<gst::ClockTime>,
@@ -170,6 +178,8 @@ impl Video {
             ready: false,
             playing: true,
             seek: None,
+            going: None,
+            went: None,
             buffering: Buffering::default(),
             download,
             duration: None,
@@ -225,6 +235,8 @@ impl Video {
                 let level = self.download.level();
                 self.update_buffering(|b| b.update(buffering.percent(), level, Instant::now()));
             }
+            // The playlists are here, and almost nothing else.
+            View::StreamCollection(_) if !self.ready => self.start_there(message),
             View::DurationChanged(_) => self.duration = None,
             View::Latency(_) => {
                 let _ = self.pipe.pipeline.recalculate_latency();
@@ -233,6 +245,9 @@ impl Video {
                 self.query();
                 let first = !self.ready;
                 self.ready = true;
+                if let Some(position) = self.going.take() {
+                    self.went = Some((position, Instant::now()));
+                }
                 self.try_seek();
                 self.apply_state();
                 if first {
@@ -294,6 +309,10 @@ impl Video {
     }
 
     pub fn seek_to(&mut self, position: f64) {
+        if self.is_near(position) {
+            info!("the video is already at {position:.1} s");
+            return;
+        }
         self.seek = Some(position);
         self.query();
         self.try_seek();
@@ -308,9 +327,59 @@ impl Video {
         }
     }
 
+    /// Goes to the initial position before the start is loaded. If this is not possible, it goes
+    /// there when the start is loaded.
+    fn start_there(&mut self, message: &gst::Message) {
+        let (Some(position), Some(demuxer)) = (self.seek, self.download.demuxer()) else {
+            return;
+        };
+        if self.output == Output::Nowhere || message.src() != Some(demuxer.upcast_ref()) {
+            return;
+        }
+        // The pipeline does not answer yet.
+        let Some(Some(range)) = seekable(&demuxer) else {
+            return;
+        };
+        let target = within(position, range);
+        let event = gst::event::Seek::new(
+            1.0,
+            gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE,
+            gst::SeekType::Set,
+            gst::ClockTime::from_nseconds(target),
+            gst::SeekType::None,
+            gst::ClockTime::NONE,
+        );
+        if demuxer.send_event(event) {
+            info!("the video begins at {:.1} s", seconds(target));
+            self.seek = None;
+            self.going = Some(seconds(target));
+        }
+    }
+
     /// Measured speed of the network, in bits per second.
     pub fn speed(&self) -> Option<u32> {
         self.download.speed()
+    }
+
+    /// Whether it is there, or almost, or on its way.
+    fn is_near(&self, position: f64) -> bool {
+        let near = |other: f64| (position - other).abs() < NEAR;
+        if self.seek.is_some() {
+            return false;
+        }
+        if let Some(going) = self.going {
+            return near(going);
+        }
+        if !self.ready {
+            return false;
+        }
+        self.went
+            .is_some_and(|(went, at)| near(went) && at.elapsed() < REPEATED)
+            || self
+                .pipe
+                .pipeline
+                .query_position::<gst::ClockTime>()
+                .is_some_and(|now| near(seconds(now.nseconds())))
     }
 
     fn try_seek(&mut self) {
@@ -327,8 +396,9 @@ impl Video {
         let target = gst::ClockTime::from_nseconds(target);
         if self.pipe.pipeline.seek_simple(flags, target).is_err() {
             warn!("the video cannot go there");
+        } else {
+            self.going = Some(seconds(target.nseconds()));
         }
-    }
     }
 
     /// What the client is told.
@@ -341,6 +411,7 @@ impl Video {
         // While it moves to another place, it says 0.
         let position = self
             .seek
+            .or(self.going)
             .unwrap_or_else(|| position.map_or(0.0, |p| seconds(p.nseconds())));
         Some(Playback {
             duration: self.duration.map_or(0.0, |d| seconds(d.nseconds())),

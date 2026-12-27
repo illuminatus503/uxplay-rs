@@ -148,6 +148,10 @@ this same server. Two repairs happen on the way:
 The waits of a video were measured with `tools/carga.py`. Most of them come from downloading the same
 thing twice or too much, so:
 
+- The initial position is given to `hlsdemux2` itself as soon as it knows the playlists, before
+  anything is decoded (`Video::start_there`). A seek of the pipeline is only possible when the
+  start is loaded; it is the fallback, for example for a file.
+- A movement to where the video already is does nothing (`Video::is_near`).
 - `Buffering` measures how fast film arrives while the video waits, and needs less if it is fast.
 - `start-bitrate` is the best quality for the first video, and the measured speed for the next
   ones. `connection-speed` would fix the quality for the whole video.

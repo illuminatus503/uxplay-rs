@@ -86,6 +86,9 @@ Tried by hand on Arch Linux:
   this goes back to 0.23 s when the network is good again. In UxPlay it only grows.
 - After running out of data, a video goes on at 30 % of the buffer, when it grows no more, or with
   one second of film if the network brings 1.5 times what the film needs. UxPlay waits for 100 %.
+- A video begins to load at its initial position. UxPlay loads the start first and then moves.
+- A movement to less than 0.5 s from where the video is, or the same one again within 2 s, does
+  nothing. In UxPlay it costs another loading.
 - The quality of a video can change while it plays. It begins with the best one, as in UxPlay, or
   with what the network allowed the last time. UxPlay always stays with the best one, and stops
   if the network does not allow it.

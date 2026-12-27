@@ -297,6 +297,32 @@ fn early_seeks() {
     }
 }
 
+/// An iPhone moves the video to where it has just begun: it must not be loaded again.
+#[test]
+fn repeated_seek() {
+    let web = web_film(6);
+    let setup = start(|_| {});
+    let mut app = VideoApp::connect(setup.address, "s1");
+    app.play("v1", &web.url("/list.m3u8"), 5.0);
+    wait("the video", || position(&mut app).is_some_and(|p| p > 4.9));
+    let loaded = || {
+        let requests = web.requests.lock().unwrap();
+        requests.iter().filter(|r| *r == "/s2.ts").count()
+    };
+    assert_eq!(loaded(), 1);
+    app.control.request("POST", "/scrub?position=5.018");
+    wait("movement", || position(&mut app).is_some_and(|p| p > 5.8));
+    assert_eq!(loaded(), 1);
+    // A real one.
+    app.control.request("POST", "/scrub?position=9.0");
+    let mut now = 0.0;
+    wait("the other place", || {
+        now = position(&mut app).unwrap_or_default();
+        now > 9.2
+    });
+    assert!(now < 11.0, "{now}");
+}
+
 /// The way of YouTube: playlists that come through the reversed connection.
 #[test]
 fn video_with_playlists_from_the_client() {

@@ -76,6 +76,7 @@ impl Pipe {
                     | View::Buffering(_)
                     | View::DurationChanged(_)
                     | View::Latency(_)
+                    | View::StreamCollection(_)
                     | View::Element(_)
             );
             if wanted {
