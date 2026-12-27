@@ -549,7 +549,14 @@ impl Actor {
                 Some(Change::Ended) => {
                     info!("end of the video");
                     self.video = None;
-                    self.set_state(id, VideoState::Finished);
+                    let state = lock(&self.shared.video).1;
+                    let state = match state {
+                        VideoState::Playing(last) if last.duration > 0.0 => {
+                            VideoState::Ended(last.duration)
+                        }
+                        _ => VideoState::Finished,
+                    };
+                    self.set_state(id, state);
                 }
                 Some(Change::Failed(reason)) => {
                     self.video = None;

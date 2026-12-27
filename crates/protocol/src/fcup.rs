@@ -3,7 +3,7 @@
 use crate::http::{Protocol, Request};
 use crate::info::XML_TYPE;
 use crate::plists::{as_f64, dictionary, parse_dictionary, string, to_xml, uint};
-use plist::Value;
+use plist::{Dictionary, Value};
 
 /// Body of `POST /play`.
 #[derive(Debug, Clone, PartialEq)]
@@ -17,26 +17,29 @@ pub struct Play {
 
 impl Play {
     pub fn parse(body: &[u8]) -> Option<Self> {
-        let dict = parse_dictionary(body)?;
+        Self::from_dictionary(&parse_dictionary(body)?)
+    }
+
+    fn from_dictionary(dict: &Dictionary) -> Option<Self> {
         let start = dict.get("Start-Position-Seconds").and_then(as_f64);
         Some(Self {
-            uuid: string(&dict, "uuid")?.to_owned(),
-            location: string(&dict, "Content-Location")?.to_owned(),
+            uuid: string(dict, "uuid")?.to_owned(),
+            location: string(dict, "Content-Location")?.to_owned(),
             start: start.filter(|s| s.is_finite() && *s >= 0.0).unwrap_or(0.0),
-            client: string(&dict, "clientProcName").map(str::to_owned),
+            client: string(dict, "clientProcName").map(str::to_owned),
         })
     }
 }
 
 /// Body of `POST /action`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     /// Stop showing this video, which may be asked for again.
     Remove {
         uuid: String,
     },
-    /// Queue another video. The C version does not support it either.
-    Insert,
+    /// Play another video, after the current one if there is one.
+    Insert(Play),
     /// The playlist that was asked for with [`request`].
     Playlist {
         uri: String,
@@ -61,7 +64,10 @@ impl Action {
                     uuid: string(item, "uuid")?.to_owned(),
                 }
             }
-            "playlistInsert" => Self::Insert,
+            "playlistInsert" => {
+                let item = params.get("item")?.as_dictionary()?;
+                Self::Insert(Play::from_dictionary(item)?)
+            }
             "unhandledURLResponse" => {
                 let uri = string(params, "FCUP_Response_URL")?.to_owned();
                 let status = uint(params, "FCUP_Response_StatusCode").unwrap_or(0);
@@ -101,11 +107,53 @@ pub fn request(uri: &str, session_id: &str, request_id: u64) -> Vec<u8> {
         ("type", "unhandledURLRequest".into()),
         ("request", Value::Dictionary(request)),
     ]);
+    event(session_id, body)
+}
+
+fn event(session_id: &str, body: Dictionary) -> Vec<u8> {
     Request::new("POST", "/event", Protocol::Http)
         .with_header("X-Apple-Session-ID", session_id)
         .with_header("Content-Type", XML_TYPE)
         .with_body(to_xml(body))
         .encode()
+}
+
+/// Requests that tell the client that a video played to its end. Without them the YouTube app
+/// waits for ever after an advertisement. `number` is another one for each video. The sequence
+/// is the one of java-airplay, which UxPlay's pull request #659 tried with an iPhone.
+pub fn ended(uuid: &str, session_id: &str, number: u64) -> Vec<Vec<u8>> {
+    let state = |state: &str, reason: Option<&str>| {
+        let params = dictionary([("uuid", uuid.into())]);
+        let mut body = dictionary([
+            ("category", "video".into()),
+            ("sessionID", number.into()),
+            ("state", state.into()),
+            ("params", Value::Dictionary(params)),
+        ]);
+        if let Some(reason) = reason {
+            body.insert("reason".into(), reason.into());
+        }
+        event(session_id, body)
+    };
+    let typed = |kind: &str, session: Value, uuid: Option<&str>| {
+        let mut body = dictionary([
+            ("category", "video".into()),
+            ("sessionID", session),
+            ("type", kind.into()),
+        ]);
+        if let Some(uuid) = uuid {
+            body.insert("uuid".into(), uuid.into());
+        }
+        event(session_id, body)
+    };
+    vec![
+        state("loading", None),
+        typed("itemPlayedToEnd", number.into(), Some(uuid)),
+        state("stopped", Some("ended")),
+        typed("itemRemoved", session_id.into(), Some(uuid)),
+        typed("currentItemChanged", number.into(), None),
+        state("stopped", None),
+    ]
 }
 
 /// State of a video, in seconds.

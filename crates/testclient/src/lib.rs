@@ -155,6 +155,16 @@ impl Connection {
         }
     }
 
+    /// Whether nothing else arrives for a moment.
+    fn is_silent(&mut self) -> bool {
+        let wait = Duration::from_millis(50);
+        self.stream.set_read_timeout(Some(wait)).unwrap();
+        let mut chunk = [0; 1];
+        let silent = self.data.is_empty() && self.stream.peek(&mut chunk).is_err();
+        self.stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+        silent
+    }
+
     pub fn reply(&mut self) -> Option<Reply> {
         let (line, headers, body) = self.message()?;
         let status = line.split(' ').nth(1).unwrap().parse().unwrap();
@@ -611,6 +621,26 @@ impl VideoApp {
     /// Whether the server closed the reversed connection.
     pub fn is_reverse_closed(&mut self) -> bool {
         self.reverse.is_closed()
+    }
+
+    /// Answers an event, and returns it.
+    pub fn event(&mut self) -> Dictionary {
+        let (line, _, body) = self.reverse.message().expect("the reversed connection");
+        assert_eq!(line, "POST /event HTTP/1.1");
+        assert!(self.reverse.is_silent(), "a request before the answer");
+        self.reverse
+            .raw(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+        let body = Value::from_reader_xml(&body[..]).unwrap();
+        body.into_dictionary().unwrap()
+    }
+
+    /// `playlistInsert`: a video for the list of the receiver.
+    pub fn insert(&mut self, uuid: &str, location: &str) -> Reply {
+        let item = Value::Dictionary(dictionary([
+            ("uuid", uuid.into()),
+            ("Content-Location", location.into()),
+        ]));
+        self.action("playlistInsert", dictionary([("item", item)]))
     }
 
     /// Answers one request for a playlist. Returns its location.

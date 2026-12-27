@@ -511,9 +511,9 @@ fn hls_video() {
 fn missing_playlists() {
     let setup = open(true);
     let mut app = VideoApp::connect(setup.address, "S-1");
-    // The client is told.
+    // They are asked for again some times. Then the client is told.
     app.play("main", MASTER, 0.0);
-    app.serve_playlist();
+    app.serve_playlists(4);
     assert!(app.playback_info().is_none());
     assert!(app.control.is_closed());
 
@@ -557,7 +557,7 @@ fn an_old_session_cannot_stop_the_new_video() {
     new.play("second", "https://example.invalid/2.mp4", 0.0);
     let (video, ..) = played(&setup);
     assert_eq!(old.control.request("POST", "/stop").status, 200);
-    assert_eq!(old.remove("second").status, 200);
+    assert_eq!(old.remove("second").status, 400);
     *setup.notes.state.lock().unwrap() = playing(1.0);
     assert!(new.playback_info().is_some());
     assert!(!setup.notes.has(|n| *n == Note::Stop(video)));
@@ -575,7 +575,9 @@ fn incomplete_actions() {
         let item = |d| dictionary([("item", plist::Value::Dictionary(d))]);
         assert_eq!(app.action("playlistRemove", empty()).status, 400);
         assert_eq!(app.action("playlistRemove", item(empty())).status, 400);
-        assert_eq!(app.remove("unknown").status, 200);
+        // Like the C version: an iPhone waits for ever if this seems to work without a video.
+        assert_eq!(app.remove("unknown").status, [400, 200][round]);
+        assert_eq!(app.action("playlistInsert", empty()).status, 400);
         assert_eq!(app.action("unhandledURLResponse", empty()).status, 400);
         assert_eq!(app.action("something", empty()).status, 200);
         assert_eq!(app.control.request("POST", "/action").status, 400);
@@ -1109,6 +1111,109 @@ fn an_advertisement_is_not_the_end() {
     // Its playlists do not arrive for some time.
     app.play("v", MASTER, 0.0);
     stays_open(&mut phone.control);
+}
+
+/// An advertisement that plays to its end. The client waits until it is told, and with the
+/// connections that it has it goes on to its video.
+#[test]
+fn the_client_knows_when_a_video_has_ended() {
+    let setup = open(true);
+    let mut phone = Phone::connect(setup.address, Pairing::None, false);
+    let mut app = video_app(&setup, "S-1");
+    app.play("ad", MASTER, 0.0);
+    app.serve_playlists(2);
+    let (ad, ..) = played(&setup);
+    *setup.notes.state.lock().unwrap() = VideoState::Ended(15.0);
+    let mut told = Vec::new();
+    for _ in 0..6 {
+        let event = app.event();
+        let text = |key: &str| event.get(key).and_then(plist::Value::as_string);
+        assert_eq!(text("category"), Some("video"));
+        let name = text("type").or(text("state")).unwrap().to_owned();
+        assert_eq!(text("reason"), (told.len() == 2).then_some("ended"));
+        told.push(name);
+    }
+    let expected = [
+        "loading",
+        "itemPlayedToEnd",
+        "stopped",
+        "itemRemoved",
+        "currentItemChanged",
+        "stopped",
+    ];
+    assert_eq!(told, expected);
+    let info = app.playback_info().unwrap();
+    assert_eq!(info["position"].as_real(), Some(15.0));
+    assert_eq!(info["duration"].as_real(), Some(15.0));
+    assert!(setup.notes.has(|n| *n == Note::Stop(ad)));
+    // Nothing of the old video begins again.
+    setup.notes.clear();
+    app.control.request("POST", "/rate?value=1.0");
+    app.control.request("POST", "/scrub?position=5.0");
+    assert!(!setup.notes.has(|_| true));
+
+    assert_eq!(app.remove("ad").status, 200);
+    *setup.notes.state.lock().unwrap() = playing(1.0);
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(phone.control.request("POST", "/feedback").status, 200);
+    app.play("main", MASTER, 7.0);
+    app.serve_playlists(2);
+    assert_eq!(played(&setup).2, 7.0);
+    assert_eq!(
+        app.playback_info().unwrap()["position"].as_real(),
+        Some(1.0)
+    );
+}
+
+/// Nothing else is played: in the end the phone is disconnected, and its sound is free.
+#[test]
+fn after_the_last_video_the_phone_is_disconnected() {
+    let setup = open(true);
+    let mut phone = Phone::connect(setup.address, Pairing::None, false);
+    let mut app = video_app(&setup, "S-1");
+    app.play("v", "https://example.invalid/1.mp4", 0.0);
+    played(&setup);
+    let _speaker = phone.start_audio(2);
+    *setup.notes.state.lock().unwrap() = VideoState::Ended(15.0);
+    let start = Instant::now();
+    while !phone.control.is_closed_now() {
+        assert!(start.elapsed() < Duration::from_secs(18), "still open");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(start.elapsed() > Duration::from_secs(13));
+}
+
+/// `playlistInsert`: at once without a video, and otherwise after the current one.
+#[test]
+fn videos_in_a_queue() {
+    let setup = open(true);
+    let mut app = video_app(&setup, "S-1");
+    let url = |n| format!("https://example.invalid/{n}.mp4");
+    assert_eq!(app.insert("1", &url(1)).status, 200);
+    assert_eq!(played(&setup).1, url(1));
+    *setup.notes.state.lock().unwrap() = playing(1.0);
+    setup.notes.clear();
+    assert_eq!(app.insert("2", &url(2)).status, 200);
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(!setup.notes.has(|n| matches!(n, Note::Play(..))));
+    assert_eq!(app.remove("1").status, 200);
+    assert_eq!(played(&setup).1, url(2));
+    assert_eq!(app.insert("3", "ftp://x/y").status, 200);
+    assert_eq!(app.control.request("POST", "/stop").status, 200);
+    assert_eq!(app.insert("4", "ftp://x/y").status, 400);
+}
+
+/// A playlist that the client could not get the first time.
+#[test]
+fn a_playlist_is_asked_for_again() {
+    let setup = open(true);
+    let mut app = video_app(&setup, "S-1");
+    let all = std::mem::take(&mut app.playlists);
+    app.play("v", MASTER, 0.0);
+    app.serve_playlist();
+    app.playlists = all;
+    app.serve_playlists(2);
+    played(&setup);
 }
 
 #[test]

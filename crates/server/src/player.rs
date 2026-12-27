@@ -60,7 +60,9 @@ pub enum VideoState {
     #[default]
     Loading,
     Playing(Playback),
-    /// It ended, or could not be played.
+    /// It played to its end, after this time in seconds.
+    Ended(f64),
+    /// It was stopped, or could not be played.
     Finished,
 }
 

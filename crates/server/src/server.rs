@@ -224,6 +224,7 @@ fn serve(mut stream: TcpStream, id: ConnId, session: &Mutex<Session>) -> io::Res
         if reversed {
             while let Some((line, _)) = buffer.next_event().map_err(io::Error::other)? {
                 debug!("event channel: {line}");
+                lock(session).event_answered(id);
             }
         }
         let n = match stream.read(&mut chunk) {

@@ -10,7 +10,7 @@ use crate::streams::{Audio, AudioSetup, Mirror, Timing};
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use plist::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 use uxplay_protocol::crypto::{self, Key};
 use uxplay_protocol::fairplay::{Error as FairPlayError, FairPlay};
-use uxplay_protocol::fcup::{self, Action, Play};
+use uxplay_protocol::fcup::{self, Action, Play, Playback};
 use uxplay_protocol::hls::{CodecLimits, Languages, Next, Playlists};
 use uxplay_protocol::http::{Protocol, Request, Response};
 use uxplay_protocol::info::{self, BINARY_TYPE, Display, Record, XML_TYPE};
@@ -31,6 +31,13 @@ use uxplay_protocol::{SOURCE_VERSION, audio, digest, dmap, mirror};
 /// sound, so that everything it does is heard here. If no other video, and no mirroring, has
 /// begun after this time, its connection is closed.
 const LEFTOVER_TIMEOUT: Duration = Duration::from_secs(4);
+/// The same after a video that played to its end: the client may show what comes next for some
+/// seconds before it begins.
+const NEXT_VIDEO_TIMEOUT: Duration = Duration::from_secs(15);
+/// Time to wait for the answer to a request on the reversed connection before the next one.
+const EVENT_TIMEOUT: Duration = Duration::from_secs(3);
+/// How many times a playlist is asked for again if the client could not get it.
+const PLAYLIST_RETRIES: u32 = 3;
 /// Connections that clients may have open, as in an Apple TV.
 const MAX_CLIENT_CONNECTIONS: usize = 12;
 /// Connections that our own player may have open.
@@ -167,6 +174,12 @@ struct Video {
     /// Whether the player has it.
     started: bool,
     failed: bool,
+    /// Its duration, once it has played to its end.
+    finished: Option<f64>,
+    /// How many times a playlist was asked for again.
+    retries: u32,
+    /// Number of this video in the events for the client.
+    number: u64,
 }
 
 #[derive(Default)]
@@ -196,6 +209,13 @@ pub struct Session {
     ended: Option<(Instant, IpAddr)>,
     /// Since when the session of the current video has no connections.
     abandoned: Option<Instant>,
+    /// Video that the client wants after the current one, with its session and address.
+    queued: Option<(Play, String, IpAddr)>,
+    /// Requests for the client. Each one waits for the answer to the one before.
+    events: VecDeque<Vec<u8>>,
+    event_sent: Option<Instant>,
+    /// Number of videos so far.
+    plays: u64,
     /// Number of connections that the player knows.
     reported: usize,
 }
@@ -243,6 +263,10 @@ impl Session {
             last_client: Instant::now(),
             ended: None,
             abandoned: None,
+            queued: None,
+            events: VecDeque::new(),
+            event_sent: None,
+            plays: 0,
             reported: 0,
         }
     }
@@ -327,6 +351,15 @@ impl Session {
 
     /// Ends what has been silent for too long. To be called some times per second.
     pub fn tick(&mut self, now: Instant) {
+        self.check_end();
+        if self
+            .event_sent
+            .is_some_and(|sent| now.saturating_duration_since(sent) > EVENT_TIMEOUT)
+        {
+            debug!("no answer on the event channel: the next request is sent");
+            self.event_sent = None;
+            self.send_events();
+        }
         self.close_leftover(now);
         for peer in self.peers.values() {
             if peer.kind == Kind::New && now.duration_since(peer.since) > IDENTIFY_TIMEOUT {
@@ -384,6 +417,9 @@ impl Session {
             return;
         };
         self.ended = None;
+        if self.current_video().is_some_and(|v| v.finished.is_some()) {
+            self.forget_videos();
+        }
         for (id, peer) in &mut self.peers {
             let mirrors =
                 peer.mirroring || peer.streams.as_ref().is_some_and(|s| s.mirror.is_some());
@@ -1142,7 +1178,75 @@ impl Session {
             self.player.stop(video.id);
         }
         self.current = None;
+        self.queued = None;
         self.videos.clear();
+    }
+
+    /// Queues a request for the client on the reversed connection.
+    fn send_event(&mut self, request: Vec<u8>) {
+        self.events.push_back(request);
+        self.send_events();
+    }
+
+    fn send_events(&mut self) {
+        while self.event_sent.is_none()
+            && let Some(request) = self.events.pop_front()
+        {
+            let event = self.peers.values().find(|peer| peer.kind == Kind::Event);
+            match event.map(|peer| peer.link.send(&request)) {
+                Some(Ok(())) => self.event_sent = Some(Instant::now()),
+                failed => {
+                    warn!("cannot send a request to the client: {failed:?}");
+                    self.events.clear();
+                    // It could be the one for its playlist.
+                    if let Some(video) = self.current_video_mut().filter(|v| !v.started) {
+                        video.failed = true;
+                    }
+                }
+            }
+        }
+    }
+
+    /// The client answered the last request on the reversed connection.
+    pub fn event_answered(&mut self, id: ConnId) {
+        if self.kind(id) == Some(Kind::Event) {
+            self.event_sent = None;
+            self.send_events();
+        }
+    }
+
+    /// Tells the client when the video has played to its end, so that it goes on to the next one.
+    fn check_end(&mut self) {
+        let player = Arc::clone(&self.player);
+        let Some(video) = self
+            .current_video_mut()
+            .filter(|v| v.started && !v.failed && v.finished.is_none())
+        else {
+            return;
+        };
+        let VideoState::Ended(duration) = player.video_state(video.id) else {
+            return;
+        };
+        info!("the video played to its end: the client is told");
+        video.finished = Some(duration);
+        player.stop(video.id);
+        let events = fcup::ended(&video.uuid, &video.session_id, video.number);
+        let address = video.address;
+        for event in events {
+            self.send_event(event);
+        }
+        let extra = NEXT_VIDEO_TIMEOUT.saturating_sub(LEFTOVER_TIMEOUT);
+        self.ended = Some((Instant::now() + extra, address));
+        self.play_queued();
+    }
+
+    /// Whether there was a video in the queue, which begins now.
+    fn play_queued(&mut self) -> bool {
+        let Some((play, session_id, address)) = self.queued.take() else {
+            return false;
+        };
+        info!("the next video begins");
+        self.start_video(play, session_id, address)
     }
 
     fn airplay(&mut self, id: ConnId, request: &Request) -> Response {
@@ -1162,7 +1266,9 @@ impl Session {
                     (self.current_video_mut(), query(target, "position"))
                 {
                     let position = position.max(0.0);
-                    if video.started {
+                    if video.finished.is_some() {
+                        debug!("the video has ended: it is not moved");
+                    } else if video.started {
                         player.seek(video.id, position);
                     } else {
                         // Its playlists are not here yet.
@@ -1176,7 +1282,9 @@ impl Session {
                 if let (Some(video), Some(rate)) =
                     (self.current_video_mut(), query(target, "value"))
                 {
-                    if video.started {
+                    if video.finished.is_some() {
+                        debug!("the video has ended: its rate stays");
+                    } else if video.started {
                         player.set_rate(video.id, rate);
                     } else {
                         video.paused = rate <= 0.0;
@@ -1195,6 +1303,7 @@ impl Session {
                     self.ended = Some((Instant::now(), video.address));
                 }
                 self.current = None;
+                self.queued = None;
                 empty()
             }
             ("POST", "/getProperty") => empty(),
@@ -1234,15 +1343,31 @@ impl Session {
         if let Some(peer) = self.peers.get_mut(&id) {
             peer.kind = Kind::Event;
         }
+        self.events.clear();
+        self.event_sent = None;
         status(101, "Switching Protocols")
             .header("Connection", "Upgrade")
             .header("Upgrade", "PTTH/1.0")
     }
 
     fn playback_info(&mut self) -> Response {
+        self.check_end();
         let Some(video) = self.current_video() else {
             return empty();
         };
+        if let Some(duration) = video.finished {
+            // Until the client goes on.
+            let state = Playback {
+                duration,
+                position: duration,
+                rate: 1.0,
+                ready: true,
+                buffer_empty: true,
+                buffer_full: false,
+                seekable: (0.0, duration),
+            };
+            return Response::ok().body(XML_TYPE, fcup::playback_info(&state));
+        }
         let state = if video.failed {
             VideoState::Finished
         } else if video.started {
@@ -1255,7 +1380,7 @@ impl Session {
             VideoState::Playing(state) => {
                 Response::ok().body(XML_TYPE, fcup::playback_info(&state))
             }
-            VideoState::Finished => {
+            VideoState::Ended(_) | VideoState::Finished => {
                 info!("the video ended");
                 self.forget_videos();
                 empty().disconnect()
@@ -1285,22 +1410,35 @@ impl Session {
             "{id} the video comes by {scheme:.8}, from {:.1} s",
             play.start
         );
+        if self.start_video(play, session_id, address) {
+            empty()
+        } else {
+            refused()
+        }
+    }
+
+    /// Starts a video in place of the current one. False if its address cannot be used.
+    fn start_video(&mut self, play: Play, session_id: String, address: IpAddr) -> bool {
         let player_id = Id(self.new_id());
         self.ended = None;
+        self.queued = None;
+        let number = 2 * self.plays + 1;
+        self.plays += 1;
 
         // A video that an advertisement interrupted: its playlists are here.
         if let Some(video) = self
             .videos
             .iter_mut()
-            .find(|v| v.uuid == play.uuid && v.started && !v.failed)
+            .find(|v| v.uuid == play.uuid && v.started && !v.failed && v.finished.is_none())
         {
             video.id = player_id;
             video.session_id = session_id;
             video.address = address;
+            video.number = number;
             let start = video.resume.unwrap_or(video.start);
             self.player.play(video.id, &video.location, start);
             self.current = Some(play.uuid);
-            return empty();
+            return true;
         }
 
         let direct = ["http://", "https://"]
@@ -1312,7 +1450,7 @@ impl Session {
         } else {
             let Some(playlists) = Playlists::new(&play.location, local) else {
                 warn!("this kind of video is not supported");
-                return refused();
+                return false;
             };
             Some(playlists)
         };
@@ -1340,6 +1478,9 @@ impl Session {
             requests: 0,
             started: false,
             failed: false,
+            finished: None,
+            retries: 0,
+            number,
         });
         // The player still has the previous video, if any, until this one can be played.
         self.current = Some(play.uuid);
@@ -1349,13 +1490,11 @@ impl Session {
             Next::Fetch(play.location)
         };
         self.advance(next);
-        empty()
+        true
     }
 
     /// Next step in the preparation of the current video.
     fn advance(&mut self, next: Next) {
-        let event = self.peers.values().find(|peer| peer.kind == Kind::Event);
-        let link = event.map(|peer| Arc::clone(&peer.link));
         let player = Arc::clone(&self.player);
         let Some(video) = self.current_video_mut() else {
             return;
@@ -1372,11 +1511,7 @@ impl Session {
             Next::Fetch(uri) => {
                 video.requests += 1;
                 let request = fcup::request(&uri, &video.session_id, video.requests);
-                let sent = link.map(|link| link.send(&request));
-                if !matches!(sent, Some(Ok(()))) {
-                    warn!("cannot ask the client for the playlist: {sent:?}");
-                    video.failed = true;
-                }
+                self.send_event(request);
             }
         }
     }
@@ -1386,7 +1521,9 @@ impl Session {
         let Some(action) = action else {
             return Response::bad_request();
         };
-        let session_id = self.peers.get(&id).and_then(|p| p.session_id.as_deref());
+        let peer = self.peers.get(&id);
+        let session_id = peer.and_then(|p| p.session_id.as_deref());
+        let address = peer.map(|p| p.remote.ip());
         let (limits, languages) = (self.config.limits, self.config.languages.clone());
         let uuid = self.current.clone();
         let video = self
@@ -1396,7 +1533,15 @@ impl Session {
         let video = video.filter(|v| Some(v.session_id.as_str()) == session_id);
         match action {
             Action::Remove { uuid } => {
-                if let Some(video) = video.filter(|v| v.uuid == uuid) {
+                // With another answer an iPhone waits for ever, and with this one it goes on.
+                let Some(video) = video else {
+                    info!("there is no video to remove");
+                    return Response::bad_request();
+                };
+                if video.uuid == uuid && video.finished.is_some() {
+                    // It has been told that it ended.
+                    self.current = None;
+                } else if video.uuid == uuid {
                     if let VideoState::Playing(state) = self.player.video_state(video.id) {
                         // 0 is also what the player says when it does not know.
                         video.resume = Some(state.position).filter(|p| *p > 0.0);
@@ -1404,11 +1549,26 @@ impl Session {
                     self.player.stop(video.id);
                     self.ended = Some((Instant::now(), video.address));
                     self.current = None;
+                    self.play_queued();
                 } else {
                     debug!("the video to remove is not the current one");
                 }
             }
-            Action::Insert => warn!("the client wants to queue a video: not supported"),
+            Action::Insert(play) => {
+                let (Some(session_id), Some(address)) = (session_id.map(str::to_owned), address)
+                else {
+                    return Response::bad_request();
+                };
+                if video.is_some_and(|v| !v.failed && v.finished.is_none()) {
+                    info!("the client queues a video");
+                    self.queued = Some((play, session_id, address));
+                } else {
+                    info!("the client inserts a video");
+                    if !self.start_video(play, session_id, address) {
+                        return Response::bad_request();
+                    }
+                }
+            }
             Action::Playlist { uri, text } => {
                 let Some(lists) = video.and_then(|v| v.playlists.as_mut()) else {
                     return Response::bad_request();
@@ -1424,6 +1584,11 @@ impl Session {
                 let Some(video) = video else {
                     return Response::bad_request();
                 };
+                if video.retries < PLAYLIST_RETRIES && !video.started {
+                    video.retries += 1;
+                    self.advance(Next::Fetch(uri));
+                    return empty();
+                }
                 match video.playlists.as_mut().and_then(|lists| lists.skip(&uri)) {
                     Some(next) => self.advance(next),
                     None => video.failed = true,
