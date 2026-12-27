@@ -117,7 +117,7 @@ impl Host for Gate {
             .open(file)
             .and_then(|mut file| file.write_all(line.as_bytes()));
         match result {
-            Ok(()) => info!("registered {name}"),
+            Ok(()) => info!("a client was registered"),
             Err(error) => warn!("cannot write {}: {error}", file.display()),
         }
     }

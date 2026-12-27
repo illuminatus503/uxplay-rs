@@ -130,6 +130,12 @@ fn info_depends_on_the_session() {
     let mut phone = Phone::with_control(setup.address, control);
     assert_eq!(phone.setup(None, false).status, 200);
     assert_eq!(features(&mut phone.control), 0x527F_FEF7);
+
+    // A mirror and then music on the same connection.
+    assert_eq!(phone.setup(None, true).status, 200);
+    assert_eq!(features(&mut phone.control), 0x527F_FEE6);
+    phone.teardown(&[]);
+    assert_eq!(features(&mut phone.control), 0x527F_FEF7);
 }
 
 #[test]

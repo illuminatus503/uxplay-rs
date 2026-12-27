@@ -153,7 +153,9 @@ impl Video {
         match message.view() {
             View::Error(error) => {
                 if let Some(details) = error.debug() {
-                    debug!("{details}");
+                    // Without the location of the video.
+                    let words = details.split_whitespace().filter(|w| !w.contains("://"));
+                    debug!("{}", words.collect::<Vec<_>>().join(" "));
                 }
                 return Some(Change::Failed(describe(error)));
             }

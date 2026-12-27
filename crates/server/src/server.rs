@@ -129,7 +129,7 @@ fn accept_loop(listeners: &[TcpListener], session: &Arc<Mutex<Session>>, stop: &
             match listener.accept() {
                 Ok((stream, remote)) => {
                     if let Err(error) = start_connection(stream, remote, session) {
-                        warn!("connection of {remote} failed: {error}");
+                        warn!("a connection failed: {error}");
                     }
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
@@ -165,7 +165,7 @@ fn start_connection(
                 session: &owned,
             };
             if let Err(error) = serve(stream, id, &owned) {
-                debug!("connection of {remote}: {error}");
+                debug!("{id}: {error}");
             }
             drop(guard);
         });

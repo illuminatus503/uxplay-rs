@@ -4,6 +4,7 @@
 //! no races between them. It never waits for the player.
 
 use crate::clock::SyncClock;
+use crate::journal;
 use crate::player::{AudioFormat, Client, Host, Id, Player, VideoState};
 use crate::streams::{Audio, AudioSetup, Mirror, Timing};
 use base64::Engine;
@@ -94,6 +95,12 @@ pub trait Link: Send + Sync {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ConnId(u64);
+
+impl std::fmt::Display for ConnId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "#{}", self.0)
+    }
+}
 
 /// What a connection turned out to be for. It is known from its first request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,7 +196,8 @@ fn status(code: u16, reason: &'static str) -> Response {
 
 /// Clients go on if a request that we do not know seems to work, so UxPlay does the same.
 fn unknown(request: &Request) -> Response {
-    info!("unknown request: {} {}", request.method, request.target);
+    let target = journal::target(request);
+    info!("unknown request: {} {target}", request.method);
     Response::ok()
 }
 
@@ -245,7 +253,7 @@ impl Session {
             .filter(|p| p.kind != Kind::Local)
             .count();
         if open >= MAX_CLIENT_CONNECTIONS || self.peers.len() >= MAX_LOCAL_CONNECTIONS {
-            warn!("too many connections: refused {remote}");
+            warn!("too many connections: one is refused");
             return None;
         }
         let id = ConnId(self.new_id());
@@ -275,7 +283,7 @@ impl Session {
         let Some(peer) = self.peers.remove(&id) else {
             return;
         };
-        debug!("{:?} connection of {} closed", peer.kind, peer.remote);
+        debug!("{id} closed ({:?})", peer.kind);
         if peer.kind != Kind::Local && peer.kind != Kind::New {
             self.last_client = Instant::now();
         }
@@ -360,12 +368,17 @@ impl Session {
             && cseq.is_none()
             && (request.target.contains("txtAirPlay") || request.target.contains("txtRAOP"));
         let rtsp = cseq.is_some() || beacon;
-        debug!("{} {}", request.method, request.target);
         let peer = self.peers.get_mut(&id)?;
         peer.last_seen = Instant::now();
         if !rtsp && !self.config.hls {
             return None;
         }
+        let details = match request.method.as_str() {
+            "SETUP" | "TEARDOWN" if tracing::enabled!(tracing::Level::DEBUG) => {
+                journal::streams(request)
+            }
+            _ => String::new(),
+        };
         let response = if request.headers_too_large() {
             status(431, "Request Header Fields Too Large").disconnect()
         } else {
@@ -384,6 +397,13 @@ impl Session {
                 }
             }
         };
+        debug!(
+            "{id} session {} {} {}{details} -> {}",
+            journal::session(request.header("X-Apple-Session-ID")),
+            request.method,
+            journal::target(request),
+            response.status
+        );
         let mut response = response.header("Server", &format!("AirTunes/{SOURCE_VERSION}"));
         if let Some(cseq) = cseq {
             response = response.header("CSeq", cseq);
@@ -437,7 +457,9 @@ impl Session {
             // It had been counted as a client.
             self.report_clients();
         } else {
-            info!("new {kind:?} connection from {remote}");
+            let same = |p: &&Peer| p.kind != Kind::Local && p.remote.ip() == remote.ip();
+            let others = self.peers.values().filter(same).count().saturating_sub(1);
+            info!("{id} is a new {kind:?} connection; its client has {others} others");
         }
         Ok(kind)
     }
@@ -451,7 +473,7 @@ impl Session {
             return Ok(());
         };
         if self.config.allow_takeover {
-            info!("{remote} replaces the client that was connected");
+            info!("{id} replaces the client that was connected");
             self.close_clients(Some(id));
             self.peers
                 .retain(|other, p| *other == id || p.kind == Kind::Local);
@@ -461,13 +483,13 @@ impl Session {
             peer.remote.ip() == remote.ip() && peer.last_seen.elapsed() > STALE
         });
         if stale {
-            info!("{remote} connected again");
+            info!("the client of {old} connected again as {id}");
             if let Some(peer) = self.peers.remove(&old) {
                 peer.link.close();
             }
             return Ok(());
         }
-        info!("{remote} refused: another client is connected");
+        info!("{id} refused: another client is connected");
         let reason = "Conflict: Server is connected to another client";
         Err(status(409, reason).disconnect())
     }
@@ -544,6 +566,10 @@ impl Session {
             return self.record(Record::Raop);
         }
         let mirroring = self.peers.get(&id).is_some_and(|peer| peer.mirroring);
+        debug!(
+            "{id} /info: video is offered: {}",
+            !mirroring && self.config.hls
+        );
         let body = info::info(
             &self.config.receiver,
             &self.config.display,
@@ -755,6 +781,9 @@ impl Session {
             .and_then(Value::as_boolean)
         {
             peer.mirroring = mirroring;
+        } else if dict.contains_key("ekey") {
+            // A new session on the connection of an old one.
+            peer.mirroring = false;
         }
         let mut reply = plist::Dictionary::new();
         let data = |key: &str| dict.get(key).and_then(Value::as_data);
@@ -802,10 +831,10 @@ impl Session {
         };
         self.authorize(id, request, &client.device_id)?;
         if !self.host.admit(&client) {
-            info!("client refused: {client:?}");
+            info!("client refused ({})", client.model);
             return Err(status(401, "Unauthorized"));
         }
-        info!("connected: {} ({})", client.name, client.model);
+        info!("connected: {}", client.model);
         let peer = self.peers.get_mut(&id).ok_or_else(Response::bad_request)?;
         if let Some((user, key)) = peer.pairing.pin_paired()
             && user == client.device_id
@@ -948,6 +977,7 @@ impl Session {
             // it must go on.
             let was_mirroring =
                 peer.mirroring || peer.streams.as_ref().is_some_and(|s| s.mirror.is_some());
+            peer.mirroring = false;
             if peer.streams.take().is_some_and(|s| s.audio.is_some()) {
                 self.player.artwork(None);
             }
@@ -1188,7 +1218,11 @@ impl Session {
             "video from {}",
             play.client.as_deref().unwrap_or("the client")
         );
-        debug!("location: {}", play.location);
+        let scheme = play.location.split(':').next().unwrap_or_default();
+        debug!(
+            "{id} the video comes by {scheme:.8}, from {:.1} s",
+            play.start
+        );
         let player_id = Id(self.new_id());
 
         // A video that an advertisement interrupted: its playlists are here.
@@ -1314,13 +1348,13 @@ impl Session {
                     return Response::bad_request();
                 };
                 let Some(next) = lists.store(&uri, &text, limits.as_ref(), &languages) else {
-                    warn!("unexpected or invalid playlist: {uri}");
+                    warn!("unexpected or invalid playlist");
                     return Response::bad_request();
                 };
                 self.advance(next);
             }
             Action::Failed { uri, status } => {
-                warn!("the client could not get {uri} (status {status})");
+                warn!("the client could not get a playlist (status {status})");
                 let Some(video) = video else {
                     return Response::bad_request();
                 };
@@ -1352,7 +1386,7 @@ impl Session {
             })
             .flatten();
         let Some(text) = found else {
-            debug!("the player asked for {}, which is not here", request.target);
+            debug!("the player asked for a playlist that is not here");
             return Response {
                 explicit_length: true,
                 ..status(404, "Not Found")

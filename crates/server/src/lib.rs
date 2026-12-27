@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 pub mod clock;
+mod journal;
 pub mod player;
 pub mod session;
 mod streams;
