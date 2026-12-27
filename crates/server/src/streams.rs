@@ -350,6 +350,8 @@ impl Audio {
     ) -> io::Result<Self> {
         let data = UdpSocket::bind(setup.data)?;
         let control = UdpSocket::bind(setup.control)?;
+        // Packets wait here while a pipeline is made. The kernel may give less.
+        let _ = socket2::SockRef::from(&data).set_recv_buffer_size(1 << 20);
         data.set_nonblocking(true)?;
         control.set_nonblocking(true)?;
         let flush = Arc::new(AtomicBool::new(false));

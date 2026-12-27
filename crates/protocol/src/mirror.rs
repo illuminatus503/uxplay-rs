@@ -105,16 +105,12 @@ impl Header {
 }
 
 /// SPS, PPS (and VPS) waiting for the frame that they belong to.
-struct Parameters {
-    data: Vec<u8>,
-    timestamp: u64,
-}
-
 /// Turns the packets of one stream into events.
 pub struct Decoder {
     cipher: CtrStream,
     codec: Option<Codec>,
-    parameters: Option<Parameters>,
+    /// Parameters, with their time, for the frame that has the same time or the next key frame.
+    parameters: Option<(Vec<u8>, u64)>,
     /// The last parameters, for a player that starts later.
     known: Vec<u8>,
     paused: bool,
@@ -148,7 +144,6 @@ impl Decoder {
     fn frame(&mut self, header: &Header, mut payload: Vec<u8>) -> Output {
         self.cipher.apply(&mut payload);
         let timestamp = header.timestamp();
-        let parameters = self.parameters.take().filter(|p| p.timestamp == timestamp);
         let codec = self.codec.unwrap_or(Codec::H264);
         let Some(key) = to_annex_b(&mut payload, codec) else {
             return Output {
@@ -156,10 +151,13 @@ impl Decoder {
                 dropped: Some(Dropped::InvalidFrame),
             };
         };
+        let parameters = self
+            .parameters
+            .take_if(|(_, time)| key || *time == timestamp);
         let data = match parameters {
-            Some(mut parameters) => {
-                parameters.data.append(&mut payload);
-                parameters.data
+            Some((mut parameters, _)) => {
+                parameters.append(&mut payload);
+                parameters
             }
             None => payload,
         };
@@ -202,10 +200,7 @@ impl Decoder {
         }
         self.codec = Some(codec);
         self.known.clone_from(&data);
-        self.parameters = Some(Parameters {
-            data,
-            timestamp: header.timestamp(),
-        });
+        self.parameters = Some((data, header.timestamp()));
         let geometry = header.geometry();
         output.events.push(Event::Format { codec, geometry });
         Ok(output)
@@ -394,9 +389,19 @@ mod tests {
         let mut encoder = client::Encoder::new(&KEY, 1);
         let output = feed(&mut decoder, &encoder.parameters(b"\x67", b"\x68", 0x56, 5)).unwrap();
         assert_eq!(output.events[0], Event::Paused(true));
-        // Parameters with another time do not belong to this frame.
-        let output = feed(&mut decoder, &encoder.frame(&[b"\x41"], 9)).unwrap();
-        assert!(matches!(&output.events[0], Event::Frame { data, .. } if data.len() == 5));
+        // Parameters with another time do not belong to this frame, but the next key frame needs
+        // them.
+        let mut frame_len = |unit: &[u8]| {
+            let output = feed(&mut decoder, &encoder.frame(&[unit], 9)).unwrap();
+            match output.events.as_slice() {
+                [Event::Frame { data, .. }] => data.len(),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(
+            [frame_len(b"\x41"), frame_len(b"\x65"), frame_len(b"\x65")],
+            [5, 15, 5]
+        );
         let output = feed(&mut decoder, &encoder.parameters(b"\x67", b"\x68", 0x16, 5)).unwrap();
         assert_eq!(output.events[0], Event::Paused(false));
     }

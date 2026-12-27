@@ -1,0 +1,287 @@
+//! A video that the player downloads by itself: HLS, or a file on a web server.
+
+use crate::pipe::{Pipe, Waker, describe};
+use crate::window::Window;
+use crate::{Error, Options, ts};
+use gst::prelude::*;
+use gstreamer as gst;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tracing::{debug, info, warn};
+use uxplay_protocol::fcup::Playback;
+use uxplay_server::player::Id;
+
+/// Time in which a video must become playable.
+const LOAD_TIMEOUT: Duration = Duration::from_secs(20);
+/// Start with the best quality that is allowed, instead of the lowest one.
+const CONNECTION_SPEED: u64 = 20_000;
+
+/// Where the output of a video goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Output {
+    /// The screen.
+    Screen,
+    /// The screen, but nothing may appear before the video replaces what is there.
+    ScreenLater,
+    /// Nowhere: only find out whether it can be played.
+    Nowhere,
+}
+
+/// What happened to a video.
+#[derive(Debug)]
+pub enum Change {
+    /// It can be played.
+    Ready,
+    Ended,
+    Failed(String),
+    /// A key was pressed in the window.
+    Key(gst::Message),
+}
+
+pub struct Video {
+    pub id: Id,
+    pub url: String,
+    pub output: Output,
+    pub pipe: Pipe,
+    /// Whether it has replaced what was on the screen.
+    pub visible: bool,
+    since: Instant,
+    ready: bool,
+    /// Whether the client wants it to move.
+    playing: bool,
+    /// Where to go when that becomes possible.
+    pub seek: Option<f64>,
+    buffering: bool,
+    duration: Option<gst::ClockTime>,
+    /// Start and end of the part where it is possible to seek.
+    seekable: Option<(u64, u64)>,
+}
+
+fn sink(description: &str) -> Result<gst::Element, Error> {
+    // What follows the first element cannot be used inside of playbin.
+    let first = description.split('!').next().unwrap_or_default();
+    Ok(gst::parse::launch(first.trim())?)
+}
+
+fn seconds(time: u64) -> f64 {
+    time as f64 / 1e9
+}
+
+impl Video {
+    pub fn start(
+        id: Id,
+        url: &str,
+        start: f64,
+        output: Output,
+        options: &Options,
+        waker: Waker,
+        window: Option<Arc<Window>>,
+    ) -> Result<Self, Error> {
+        let factory = if options.playbin == 2 {
+            "playbin"
+        } else {
+            "playbin3"
+        };
+        let pipeline = gst::ElementFactory::make(factory)
+            .build()?
+            .downcast::<gst::Pipeline>()
+            .map_err(|_| Error::Missing(factory.into()))?;
+        let choose = |sink: &Option<String>| match (output, sink) {
+            (Output::Nowhere, _) | (_, None) => "fakesink sync=true".to_owned(),
+            (_, Some(sink)) => sink.clone(),
+        };
+        let video_sink = sink(&choose(&options.video_sink))?;
+        if output == Output::ScreenLater
+            && video_sink.has_property_with_type("show-preroll-frame", bool::static_type())
+        {
+            video_sink.set_property("show-preroll-frame", false);
+        }
+        pipeline.set_property("video-sink", &video_sink);
+        pipeline.set_property("audio-sink", sink(&choose(&options.audio_sink))?);
+        let flags = pipeline.property_value("flags");
+        if let Some(class) = gst::glib::FlagsClass::with_type(flags.type_())
+            && let Some(flags) = class.builder_with_value(flags)
+            && let Some(flags) = flags
+                .set_by_nick("download")
+                .set_by_nick("buffering")
+                .build()
+        {
+            pipeline.set_property_from_value("flags", &flags);
+        }
+        pipeline.set_property("connection-speed", CONNECTION_SPEED);
+        pipeline.set_property("uri", url);
+        ts::install(&pipeline);
+        let pipe = Pipe::new(pipeline, waker, window)?;
+        pipe.pipeline.set_state(gst::State::Paused)?;
+        Ok(Self {
+            id,
+            url: url.to_owned(),
+            output,
+            pipe,
+            visible: false,
+            since: Instant::now(),
+            ready: false,
+            playing: true,
+            seek: Some(start).filter(|s| *s > 0.0),
+            buffering: false,
+            duration: None,
+            seekable: None,
+        })
+    }
+
+    pub fn set_gain(&self, gain: f64) {
+        self.pipe.pipeline.set_property("volume", gain);
+    }
+
+    /// Reads the messages of the pipeline until something important happens.
+    pub fn poll(&mut self) -> Option<Change> {
+        while let Some(message) = self.pipe.next_message() {
+            if let Some(change) = self.message(&message) {
+                return Some(change);
+            }
+        }
+        if !self.ready && self.since.elapsed() > LOAD_TIMEOUT {
+            return Some(Change::Failed("it takes too long to load".into()));
+        }
+        None
+    }
+
+    fn message(&mut self, message: &gst::Message) -> Option<Change> {
+        use gst::MessageView as View;
+        match message.view() {
+            View::Error(error) => {
+                if let Some(details) = error.debug() {
+                    debug!("{details}");
+                }
+                return Some(Change::Failed(describe(error)));
+            }
+            View::Eos(_) => return Some(Change::Ended),
+            View::Element(element) => {
+                let structure = element.structure()?;
+                if structure.name() == "GstNavigationMessage" {
+                    return Some(Change::Key(message.clone()));
+                }
+                // Without a decoder for the picture, playbin would play only the sound.
+                if structure.name() == "missing-plugin"
+                    && let Ok(detail) = structure.get::<gst::Caps>("detail")
+                    && let Some(kind) = detail.structure(0).map(|s| s.name())
+                    && kind.starts_with("video/")
+                {
+                    return Some(Change::Failed(format!("there is no decoder for {kind}")));
+                }
+            }
+            View::Buffering(buffering) => {
+                self.buffering = buffering.percent() < 100;
+                self.apply_state();
+            }
+            View::DurationChanged(_) => self.duration = None,
+            View::Latency(_) => {
+                let _ = self.pipe.pipeline.recalculate_latency();
+            }
+            View::AsyncDone(_) => {
+                self.query();
+                let first = !self.ready;
+                self.ready = true;
+                self.try_seek();
+                self.apply_state();
+                if first {
+                    return Some(Change::Ready);
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
+    /// The video may now be seen.
+    pub fn show(&mut self) {
+        self.visible = true;
+        self.apply_state();
+    }
+
+    pub fn set_playing(&mut self, playing: bool) {
+        self.playing = playing;
+        self.apply_state();
+    }
+
+    fn apply_state(&self) {
+        if !self.ready || !self.visible {
+            return;
+        }
+        let state = if self.playing && !self.buffering {
+            gst::State::Playing
+        } else {
+            gst::State::Paused
+        };
+        if let Err(error) = self.pipe.pipeline.set_state(state) {
+            warn!("the video does not change to {state:?}: {error}");
+        }
+    }
+
+    /// Goes to a position, or remembers it until the video is loaded.
+    pub fn seek_to(&mut self, position: f64) {
+        self.seek = Some(position);
+        self.query();
+        self.try_seek();
+    }
+
+    fn query(&mut self) {
+        if self.duration.is_none() {
+            self.duration = self.pipe.pipeline.query_duration();
+        }
+        let mut query = gst::query::Seeking::new(gst::Format::Time);
+        if self.pipe.pipeline.query(&mut query) {
+            let (possible, start, end) = query.result();
+            let time = |value| match value {
+                gst::GenericFormattedValue::Time(time) => time.map(gst::ClockTime::nseconds),
+                _ => None,
+            };
+            let range = time(start).zip(time(end));
+            self.seekable = range.filter(|_| possible);
+        }
+    }
+
+    fn try_seek(&mut self) {
+        if !self.ready || self.output == Output::Nowhere {
+            return;
+        }
+        let (Some(position), Some((start, end))) = (self.seek, self.seekable) else {
+            return;
+        };
+        let wanted = (position * 1e9) as u64;
+        // The very end would finish the video at once.
+        let target = wanted.min(end.saturating_sub(1000)).max(start);
+        info!("the video goes to {:.1} s", seconds(target));
+        self.seek = None;
+        let flags = gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE;
+        let target = gst::ClockTime::from_nseconds(target);
+        if self.pipe.pipeline.seek_simple(flags, target).is_err() {
+            warn!("the video cannot go there");
+        }
+    }
+
+    /// What the client is told.
+    pub fn state(&mut self) -> Option<Playback> {
+        if !self.visible {
+            return None;
+        }
+        self.query();
+        let position: Option<gst::ClockTime> = self.pipe.pipeline.query_position();
+        // While it moves to another place, it says 0.
+        let position = self
+            .seek
+            .unwrap_or_else(|| position.map_or(0.0, |p| seconds(p.nseconds())));
+        let moving = self.playing && !self.buffering;
+        Some(Playback {
+            duration: self.duration.map_or(0.0, |d| seconds(d.nseconds())),
+            position,
+            rate: if moving { 1.0 } else { 0.0 },
+            ready: true,
+            buffer_empty: self.buffering,
+            buffer_full: !self.buffering,
+            seekable: self.seekable.map_or((0.0, 0.0), |(start, end)| {
+                (seconds(start), seconds(end.saturating_sub(start)))
+            }),
+        })
+    }
+}

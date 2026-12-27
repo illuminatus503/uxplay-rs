@@ -182,6 +182,15 @@ impl Connection {
     }
 
     /// Whether the server closes the connection within the time limit.
+    /// Like [`Connection::is_closed`], but without waiting more than a moment.
+    pub fn is_closed_now(&mut self) -> bool {
+        let short = Duration::from_millis(20);
+        self.stream.set_read_timeout(Some(short)).unwrap();
+        let closed = self.is_closed();
+        self.stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+        closed
+    }
+
     pub fn is_closed(&mut self) -> bool {
         let mut chunk = [0; 1024];
         loop {
@@ -271,6 +280,24 @@ impl Phone {
         let mut phone = Self::with_control(server, control);
         let reply = phone.setup(secret, mirroring);
         assert_eq!(reply.status, 200);
+        phone
+    }
+
+    /// Like [`Phone::connect`], when the server has noticed that the previous client is gone.
+    pub fn connect_again(server: SocketAddr, mirroring: bool) -> Self {
+        let mut tries = 0;
+        let control = loop {
+            let mut control = Connection::rtsp(server);
+            control.send("GET", "/info", None, Vec::new());
+            if control.reply().is_some_and(|reply| reply.status == 200) {
+                break control;
+            }
+            tries += 1;
+            assert!(tries < 100, "the server is still busy");
+            thread::sleep(Duration::from_millis(20));
+        };
+        let mut phone = Self::with_control(server, control);
+        assert_eq!(phone.setup(None, mirroring).status, 200);
         phone
     }
 

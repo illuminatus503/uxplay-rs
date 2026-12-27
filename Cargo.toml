@@ -26,7 +26,9 @@ ctr = "0.10"
 ed25519-dalek = { version = "3", features = ["pkcs8", "pem"] }
 getrandom = "0.4"
 gstreamer = "0.25"
-gstreamer-app = "0.25"
+# Not newer than what Raspberry Pi OS has (1.22 in Bookworm).
+gstreamer-app = { version = "0.25", features = ["v1_20"] }
+gstreamer-base = "0.25"
 gstreamer-video = "0.25"
 md-5 = "0.11"
 mdns-sd = { version = "0.23", default-features = false }

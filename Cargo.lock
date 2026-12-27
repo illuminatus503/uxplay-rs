@@ -1572,11 +1572,14 @@ version = "0.1.0"
 dependencies = [
  "gstreamer",
  "gstreamer-app",
+ "gstreamer-base",
  "gstreamer-video",
  "thiserror",
  "tracing",
+ "tracing-subscriber",
  "uxplay-protocol",
  "uxplay-server",
+ "uxplay-testclient",
  "x11rb",
 ]
 
