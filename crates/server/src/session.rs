@@ -38,6 +38,11 @@ const NEXT_VIDEO_TIMEOUT: Duration = Duration::from_secs(15);
 const EVENT_TIMEOUT: Duration = Duration::from_secs(3);
 /// How many times a playlist is asked for again if the client could not get it.
 const PLAYLIST_RETRIES: u32 = 3;
+/// To move a video that plays, an iPhone pauses it, asks for the position, and pauses it again.
+/// It waits until it is told that the video plays. These are the longest times between the first
+/// two (0.2 to 0.6 s were seen), and between the last two.
+const PAUSE_BEFORE_SEEK: Duration = Duration::from_secs(1);
+const PAUSE_AFTER_SEEK: Duration = Duration::from_millis(800);
 /// Connections that clients may have open, as in an Apple TV.
 const MAX_CLIENT_CONNECTIONS: usize = 12;
 /// Connections that our own player may have open.
@@ -180,6 +185,12 @@ struct Video {
     retries: u32,
     /// Number of this video in the events for the client.
     number: u64,
+    /// When the client paused it, until it plays again.
+    paused_at: Option<Instant>,
+    /// When it was moved while it played.
+    moved_at: Option<Instant>,
+    /// Last state that the client was told.
+    told: Option<&'static str>,
 }
 
 #[derive(Default)]
@@ -352,6 +363,7 @@ impl Session {
     /// Ends what has been silent for too long. To be called some times per second.
     pub fn tick(&mut self, now: Instant) {
         self.check_end();
+        self.tell_state();
         if self
             .event_sent
             .is_some_and(|sent| now.saturating_duration_since(sent) > EVENT_TIMEOUT)
@@ -428,6 +440,7 @@ impl Session {
             }
             if peer.remote.ip() == address {
                 info!("{id} closed: its client ended the video, and nothing else has begun");
+                self.host.release_client();
                 peer.streams = None;
                 peer.link.close();
             } else {
@@ -1215,6 +1228,84 @@ impl Session {
         }
     }
 
+    fn change_rate(&mut self, rate: f64) {
+        let player = Arc::clone(&self.player);
+        let Some(video) = self.current_video_mut() else {
+            return;
+        };
+        if rate > 0.0 {
+            video.paused_at = None;
+            video.moved_at = None;
+            video.told = None;
+        } else if video
+            .moved_at
+            .take()
+            .is_some_and(|at| at.elapsed() < PAUSE_AFTER_SEEK)
+        {
+            debug!("this pause is part of the movement: the video goes on");
+            return;
+        } else {
+            video.paused_at.get_or_insert_with(Instant::now);
+        }
+        player.set_rate(video.id, rate);
+        self.tell_state();
+    }
+
+    /// A video that was playing goes on by itself after a movement, and the client is told.
+    fn after_seek(&mut self, position: f64) {
+        let player = Arc::clone(&self.player);
+        let Some(video) = self.current_video_mut() else {
+            return;
+        };
+        if video
+            .paused_at
+            .is_some_and(|at| at.elapsed() >= PAUSE_BEFORE_SEEK)
+        {
+            debug!("the video is moved and stays paused");
+            return;
+        }
+        // Without a pause before, one that comes now is from the user.
+        video.moved_at = video.paused_at.take().map(|_| Instant::now());
+        player.set_rate(video.id, 1.0);
+        let duration = match player.video_state(video.id) {
+            VideoState::Playing(state) => state.duration,
+            _ => 0.0,
+        };
+        let clock = Some((duration, position));
+        let (uuid, session, number) = (&video.uuid, &video.session_id, video.number);
+        let loading = fcup::state("loading", uuid, session, number, None);
+        let playing = fcup::state("playing", uuid, session, number, clock);
+        video.told = Some("playing");
+        self.send_event(loading);
+        self.send_event(playing);
+    }
+
+    /// Tells the client when the video begins to play, or is paused. A pause could be the start
+    /// of a movement, so it waits.
+    fn tell_state(&mut self) {
+        let player = Arc::clone(&self.player);
+        let Some(video) = self
+            .current_video_mut()
+            .filter(|v| v.started && !v.failed && v.finished.is_none())
+        else {
+            return;
+        };
+        let VideoState::Playing(state) = player.video_state(video.id) else {
+            return;
+        };
+        let (name, clock) = match video.paused_at {
+            Some(at) if at.elapsed() < PAUSE_BEFORE_SEEK => return,
+            Some(_) => ("paused", None),
+            None => ("playing", Some((state.duration, state.position))),
+        };
+        if video.told == Some(name) {
+            return;
+        }
+        video.told = Some(name);
+        let event = fcup::state(name, &video.uuid, &video.session_id, video.number, clock);
+        self.send_event(event);
+    }
+
     /// Tells the client when the video has played to its end, so that it goes on to the next one.
     fn check_end(&mut self) {
         let player = Arc::clone(&self.player);
@@ -1270,6 +1361,7 @@ impl Session {
                         debug!("the video has ended: it is not moved");
                     } else if video.started {
                         player.seek(video.id, position);
+                        self.after_seek(position);
                     } else {
                         // Its playlists are not here yet.
                         video.start = position;
@@ -1278,14 +1370,13 @@ impl Session {
                 empty()
             }
             ("POST", "/rate") => {
-                let player = Arc::clone(&self.player);
                 if let (Some(video), Some(rate)) =
                     (self.current_video_mut(), query(target, "value"))
                 {
                     if video.finished.is_some() {
                         debug!("the video has ended: its rate stays");
                     } else if video.started {
-                        player.set_rate(video.id, rate);
+                        self.change_rate(rate);
                     } else {
                         video.paused = rate <= 0.0;
                     }
@@ -1435,6 +1526,9 @@ impl Session {
             video.session_id = session_id;
             video.address = address;
             video.number = number;
+            video.paused_at = None;
+            video.moved_at = None;
+            video.told = None;
             let start = video.resume.unwrap_or(video.start);
             self.player.play(video.id, &video.location, start);
             self.current = Some(play.uuid);
@@ -1481,6 +1575,9 @@ impl Session {
             finished: None,
             retries: 0,
             number,
+            paused_at: None,
+            moved_at: None,
+            told: None,
         });
         // The player still has the previous video, if any, until this one can be played.
         self.current = Some(play.uuid);
@@ -1504,6 +1601,7 @@ impl Session {
                 video.started = true;
                 player.play(video.id, &video.location, video.start);
                 if video.paused {
+                    video.paused_at = Some(Instant::now());
                     player.set_rate(video.id, 0.0);
                 }
             }

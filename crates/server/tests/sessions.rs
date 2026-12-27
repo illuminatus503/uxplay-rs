@@ -1165,6 +1165,58 @@ fn the_client_knows_when_a_video_has_ended() {
     );
 }
 
+fn state_of(event: &plist::Dictionary) -> &str {
+    event["state"].as_string().unwrap()
+}
+
+/// What an iPhone sends when the user moves a video that plays: pause, position, pause. The
+/// video goes on by itself, and the phone is told, so that nobody has to press the button.
+#[test]
+fn a_video_goes_on_after_a_movement() {
+    let setup = open(true);
+    let mut app = video_app(&setup, "S-1");
+    app.play("v", "https://example.invalid/1.mp4", 0.0);
+    played(&setup);
+    *setup.notes.state.lock().unwrap() = playing(10.0);
+    assert_eq!(state_of(&app.event()), "playing");
+
+    let last_rate = |setup: &Setup| {
+        setup.notes.wait("rate", |n| match n {
+            Note::Rate(rate) => Some(*rate),
+            _ => None,
+        })
+    };
+    app.control.request("POST", "/rate?value=0.000000");
+    assert_eq!(last_rate(&setup), 0.0);
+    std::thread::sleep(Duration::from_millis(300));
+    setup.notes.clear();
+    app.control.request("POST", "/scrub?position=300.0");
+    assert!(setup.notes.has(|n| *n == Note::Seek(300.0)));
+    assert_eq!(last_rate(&setup), 1.0);
+    setup.notes.clear();
+    app.control.request("POST", "/rate?value=0.000000");
+    assert!(!setup.notes.has(|n| matches!(n, Note::Rate(_))));
+    assert_eq!(state_of(&app.event()), "loading");
+    let event = app.event();
+    assert_eq!(state_of(&event), "playing");
+    let params = event["params"].as_dictionary().unwrap();
+    assert_eq!(params["position"].as_real(), Some(300.0));
+    assert_eq!(params["duration"].as_real(), Some(600.0));
+
+    // A pause of the user is still a pause, also when the video is moved later.
+    std::thread::sleep(Duration::from_secs(1));
+    app.control.request("POST", "/rate?value=0.000000");
+    assert_eq!(last_rate(&setup), 0.0);
+    assert_eq!(state_of(&app.event()), "paused");
+    setup.notes.clear();
+    app.control.request("POST", "/scrub?position=100.0");
+    assert!(setup.notes.has(|n| *n == Note::Seek(100.0)));
+    assert!(!setup.notes.has(|n| matches!(n, Note::Rate(_))));
+    app.control.request("POST", "/rate?value=1.000000");
+    assert_eq!(last_rate(&setup), 1.0);
+    assert_eq!(state_of(&app.event()), "playing");
+}
+
 /// Nothing else is played: in the end the phone is disconnected, and its sound is free.
 #[test]
 fn after_the_last_video_the_phone_is_disconnected() {
@@ -1181,6 +1233,7 @@ fn after_the_last_video_the_phone_is_disconnected() {
         std::thread::sleep(Duration::from_millis(100));
     }
     assert!(start.elapsed() > Duration::from_secs(13));
+    assert!(setup.notes.has(|n| *n == Note::Released));
 }
 
 /// `playlistInsert`: at once without a video, and otherwise after the current one.

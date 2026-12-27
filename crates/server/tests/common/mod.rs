@@ -37,6 +37,7 @@ pub enum Note {
     Progress(u32, u32, u32),
     Pin(String),
     Register(String),
+    Released,
     RemoteControl(Option<String>),
 }
 
@@ -173,6 +174,9 @@ impl Host for Recorder {
     fn remote_control(&self, ids: Option<(&str, &str)>) {
         let text = ids.map(|(dacp, remote)| format!("{dacp} {remote}"));
         self.0.add(Note::RemoteControl(text));
+    }
+    fn release_client(&self) {
+        self.0.add(Note::Released);
     }
 }
 

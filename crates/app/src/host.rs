@@ -54,6 +54,8 @@ pub struct Gate {
     /// every key is accepted, as in UxPlay.
     register: Option<(PathBuf, Mutex<Vec<String>>)>,
     dacp: Option<PathBuf>,
+    /// Called when a client should stop using this receiver.
+    release: Box<dyn Fn() + Send + Sync>,
 }
 
 impl Gate {
@@ -73,11 +75,21 @@ impl Gate {
             blocked: settings.blocked.clone(),
             register: register.transpose()?,
             dacp: dacp.transpose()?,
+            release: Box::new(|| {}),
         })
+    }
+
+    pub fn on_release(mut self, release: impl Fn() + Send + Sync + 'static) -> Self {
+        self.release = Box::new(release);
+        self
     }
 }
 
 impl Host for Gate {
+    fn release_client(&self) {
+        (self.release)();
+    }
+
     fn admit(&self, client: &Client) -> bool {
         let listed = |list: &[String]| {
             list.iter()

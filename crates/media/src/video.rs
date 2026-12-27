@@ -292,11 +292,11 @@ impl Video {
         let position = self
             .seek
             .unwrap_or_else(|| position.map_or(0.0, |p| seconds(p.nseconds())));
-        let moving = self.playing && !self.buffering.is_waiting();
         Some(Playback {
             duration: self.duration.map_or(0.0, |d| seconds(d.nseconds())),
             position,
-            rate: if moving { 1.0 } else { 0.0 },
+            // Also while it waits for data: otherwise the client believes that it is paused.
+            rate: if self.playing { 1.0 } else { 0.0 },
             ready: true,
             buffer_empty: self.buffering.is_empty(),
             buffer_full: self.buffering.is_full(),

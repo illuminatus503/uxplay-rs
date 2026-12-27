@@ -128,4 +128,7 @@ pub trait Host: Send + Sync {
     /// How to send commands to the client's music player: DACP-ID and Active-Remote. `None` when
     /// the client is gone.
     fn remote_control(&self, _ids: Option<(&str, &str)>) {}
+    /// A client was disconnected after its video. It may keep this receiver chosen for its sound
+    /// until the receiver disappears.
+    fn release_client(&self) {}
 }

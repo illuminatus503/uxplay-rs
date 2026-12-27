@@ -28,6 +28,8 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 /// What wakes the main thread.
 enum Notice {
     Player(Event),
+    /// A client should stop using this receiver.
+    Release,
     Stop,
 }
 
@@ -238,11 +240,15 @@ fn run(settings: &Settings) -> Result<(), String> {
         }
     });
 
+    let release = notices.clone();
     let send = move |event| {
         let _ = notices.send(Notice::Player(event));
     };
     let player = Arc::new(GstPlayer::start(media, send).map_err(|e| e.to_string())?);
-    let gate = Arc::new(host::Gate::new(settings)?);
+    let gate = host::Gate::new(settings)?.on_release(move || {
+        let _ = release.send(Notice::Release);
+    });
+    let gate = Arc::new(gate);
     let [_, port, _] = settings.tcp;
     let addresses = [
         IpAddr::V4(Ipv4Addr::UNSPECIFIED),
@@ -269,7 +275,7 @@ fn run(settings: &Settings) -> Result<(), String> {
     ];
     let host = format!("uxplay-{}", receiver.device_id.to_string().replace(':', ""));
     let announcement = Announcement::start(services, host).map_err(|e| e.to_string())?;
-    let result = main_loop(settings, &inbox, &server);
+    let result = main_loop(settings, &inbox, &server, &announcement);
     // Something in GStreamer or the network could hold us: then the system cleans up.
     std::thread::spawn(|| {
         std::thread::sleep(STOP_TIMEOUT);
@@ -286,6 +292,7 @@ fn main_loop(
     settings: &Settings,
     inbox: &mpsc::Receiver<Notice>,
     server: &Server,
+    announcement: &Announcement,
 ) -> Result<(), String> {
     let mut result = Ok(());
     let mut screensaver = None;
@@ -302,6 +309,7 @@ fn main_loop(
                 info!("stopping");
                 break;
             }
+            Notice::Release => announcement.hide(),
             Notice::Player(Event::Crashed) => {
                 result = Err("the player failed".into());
                 break;

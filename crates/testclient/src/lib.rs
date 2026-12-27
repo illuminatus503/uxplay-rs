@@ -645,14 +645,11 @@ impl VideoApp {
 
     /// Answers one request for a playlist. Returns its location.
     pub fn serve_playlist(&mut self) -> String {
-        let (line, _, body) = self.reverse.message().expect("the reversed connection");
-        assert_eq!(line, "POST /event HTTP/1.1");
-        self.reverse
-            .raw(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
-        let body = Value::from_reader_xml(&body[..]).unwrap();
-        let request = body.as_dictionary().unwrap()["request"]
-            .as_dictionary()
+        // There can be news about the previous video before.
+        let body = std::iter::repeat_with(|| self.event())
+            .find(|event| event.contains_key("request"))
             .unwrap();
+        let request = body["request"].as_dictionary().unwrap();
         let uri = request["FCUP_Response_URL"].as_string().unwrap().to_owned();
         let id = request["FCUP_Response_RequestID"].clone();
         let mut params = dictionary([

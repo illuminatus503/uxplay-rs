@@ -118,6 +118,38 @@ fn event(session_id: &str, body: Dictionary) -> Vec<u8> {
         .encode()
 }
 
+/// Request that tells the client the state of a video: "loading", "playing" or "paused". The
+/// button for play and pause of the YouTube app follows it. A video that plays has its duration
+/// and position here.
+pub fn state(
+    name: &str,
+    uuid: &str,
+    session_id: &str,
+    number: u64,
+    clock: Option<(f64, f64)>,
+) -> Vec<u8> {
+    let mut params = dictionary([("uuid", uuid.into())]);
+    if let Some((duration, position)) = clock.filter(|(duration, _)| *duration > 0.0) {
+        params.extend(dictionary([
+            ("duration", Value::Real(duration)),
+            ("position", Value::Real(position.clamp(0.0, duration))),
+            ("rate", Value::Real(1.0)),
+            ("readyToPlay", true.into()),
+            ("stallCount", 0u64.into()),
+            ("playbackBufferEmpty", false.into()),
+            ("playbackBufferFull", true.into()),
+            ("playbackLikelyToKeepUp", true.into()),
+        ]));
+    }
+    let body = dictionary([
+        ("category", "video".into()),
+        ("sessionID", number.into()),
+        ("state", name.into()),
+        ("params", Value::Dictionary(params)),
+    ]);
+    event(session_id, body)
+}
+
 /// Requests that tell the client that a video played to its end. Without them the YouTube app
 /// waits for ever after an advertisement. `number` is another one for each video. The sequence
 /// is the one of java-airplay, which UxPlay's pull request #659 tried with an iPhone.
