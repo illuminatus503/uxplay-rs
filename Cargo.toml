@@ -12,6 +12,7 @@ publish = false
 [workspace.dependencies]
 uxplay-playfair = { path = "crates/playfair" }
 uxplay-protocol = { path = "crates/protocol" }
+uxplay-testclient = { path = "crates/testclient" }
 uxplay-server = { path = "crates/server" }
 uxplay-discovery = { path = "crates/discovery" }
 uxplay-media = { path = "crates/media" }
@@ -27,7 +28,6 @@ getrandom = "0.4"
 gstreamer = "0.25"
 gstreamer-app = "0.25"
 gstreamer-video = "0.25"
-libc = "0.2"
 md-5 = "0.11"
 mdns-sd = { version = "0.23", default-features = false }
 plist = { version = "1.11", default-features = false }
@@ -36,7 +36,7 @@ rustix = { version = "1", features = ["event", "time"] }
 sha1 = "0.11"
 sha2 = "0.11"
 signal-hook = "0.4"
-socket2 = "0.6"
+socket2 = { version = "0.6", features = ["all"] }
 subtle = "2.6"
 thiserror = "2"
 tracing = "0.1"

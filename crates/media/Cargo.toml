@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+uxplay-protocol.workspace = true
 uxplay-server.workspace = true
 gstreamer.workspace = true
 gstreamer-app.workspace = true

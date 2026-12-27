@@ -1,0 +1,16 @@
+[package]
+name = "uxplay-testclient"
+description = "A simulated iPhone, for the integration tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+uxplay-playfair.workspace = true
+uxplay-protocol.workspace = true
+plist.workspace = true

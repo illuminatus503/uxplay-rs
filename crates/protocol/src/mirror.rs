@@ -115,6 +115,8 @@ pub struct Decoder {
     cipher: CtrStream,
     codec: Option<Codec>,
     parameters: Option<Parameters>,
+    /// The last parameters, for a player that starts later.
+    known: Vec<u8>,
     paused: bool,
 }
 
@@ -124,8 +126,14 @@ impl Decoder {
             cipher: stream_cipher(key, connection_id),
             codec: None,
             parameters: None,
+            known: Vec::new(),
             paused: false,
         }
+    }
+
+    /// Codec parameters that a new video decoder needs before a key frame.
+    pub fn known_parameters(&self) -> &[u8] {
+        &self.known
     }
 
     pub fn packet(&mut self, header: &Header, payload: Vec<u8>) -> Result<Output, Error> {
@@ -193,6 +201,7 @@ impl Decoder {
             return Err(Error::CodecChanged);
         }
         self.codec = Some(codec);
+        self.known.clone_from(&data);
         self.parameters = Some(Parameters {
             data,
             timestamp: header.timestamp(),

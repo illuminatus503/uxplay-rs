@@ -157,6 +157,68 @@ fn playable(info: &str, limits: &CodecLimits) -> bool {
     fps <= 60.0 && height <= max
 }
 
+/// Keeps the streams of only one video codec: the one with the tallest picture, or the most
+/// widely supported one if several are equal. YouTube uses MPEG-TS segments for some codecs and
+/// fMP4 for others, and `hlsdemux2` fails when it adapts from one container to the other.
+pub fn single_codec(master: &str) -> String {
+    const CODECS: [&[&str]; 4] = [&["avc1", "avc3"], &["hvc1", "hev1"], &["vp09"], &["av01"]];
+    // Position in `CODECS` and height of a stream.
+    let describe = |info: &str| {
+        let attributes = attributes(info)?;
+        let codecs = attribute(&attributes, "CODECS")?;
+        let known = |c: &str| {
+            let name = c.trim().get(..4)?;
+            CODECS.iter().position(|names| names.contains(&name))
+        };
+        let height = attribute(&attributes, "RESOLUTION")
+            .and_then(|r| r.split_once('x')?.1.parse::<u32>().ok())
+            .unwrap_or(0);
+        Some((codecs.split(',').find_map(known)?, height))
+    };
+    let mut best: Option<(usize, u32)> = None;
+    for (codec, height) in master
+        .lines()
+        .filter_map(|line| describe(line.strip_prefix(STREAM_INF)?))
+    {
+        if best.is_none_or(|(c, h)| height > h || (height == h && codec < c)) {
+            best = Some((codec, height));
+        }
+    }
+    let Some((best, _)) = best else {
+        return master.to_owned();
+    };
+    let mut out = String::with_capacity(master.len());
+    let mut skip_uri = false;
+    for line in master.lines() {
+        if let Some(info) = line.strip_prefix(STREAM_INF) {
+            skip_uri = describe(info).is_none_or(|(codec, _)| codec != best);
+            if skip_uri {
+                continue;
+            }
+        } else if skip_uri && !line.is_empty() && !line.starts_with('#') {
+            skip_uri = false;
+            continue;
+        }
+        let _ = writeln!(out, "{line}");
+    }
+    out
+}
+
+/// Removes from a master playlist the streams and renditions whose playlist is `uri`.
+fn without_uri(master: &str, uri: &str) -> String {
+    let quoted = format!("\"{uri}\"");
+    let mut out = String::with_capacity(master.len());
+    let mut lines = master.lines().peekable();
+    while let Some(line) = lines.next() {
+        if line.starts_with(STREAM_INF) && lines.peek() == Some(&uri) {
+            lines.next();
+        } else if !(line.starts_with(MEDIA) && line.contains(&quoted)) {
+            let _ = writeln!(out, "{line}");
+        }
+    }
+    out
+}
+
 /// Removes the streams that exceed the limits from a master playlist.
 pub fn filter_codecs(master: &str, limits: &CodecLimits) -> String {
     let mut out = String::with_capacity(master.len());
@@ -402,12 +464,13 @@ pub enum Next {
 const MASTER_PATH: &str = "/master.m3u8";
 
 impl Playlists {
-    /// `None` if `location` is not the URI of a master playlist.
-    pub fn new(location: &str, port: u16) -> Option<Self> {
+    /// The player will find the playlists under `local_prefix`. `None` if `location` is not the
+    /// URI of a master playlist.
+    pub fn new(location: &str, local_prefix: String) -> Option<Self> {
         let (prefix, _) = location.split_once(MASTER_PATH)?;
         (!prefix.is_empty()).then(|| Self {
             remote_prefix: prefix.to_owned(),
-            local_prefix: format!("http://localhost:{port}"),
+            local_prefix,
             master: None,
             media: Vec::new(),
         })
@@ -434,7 +497,7 @@ impl Playlists {
                 Some(limits) => filter_codecs(playlist, limits),
                 None => playlist.to_owned(),
             };
-            let master = select_languages(&master, languages);
+            let master = select_languages(&single_codec(&master), languages);
             let uris = media_uris(&master, &self.remote_prefix);
             self.media = uris.into_iter().map(|uri| (uri, None)).collect();
             self.master = Some(master.replace(&self.remote_prefix, &self.local_prefix));
@@ -442,6 +505,19 @@ impl Playlists {
             let (_, stored) = self.media.iter_mut().find(|(known, _)| known == uri)?;
             *stored = Some(playlist.to_owned());
         }
+        Some(self.next())
+    }
+
+    /// Goes on without a playlist that the client could not get. `None` if it is essential.
+    pub fn skip(&mut self, uri: &str) -> Option<Next> {
+        let local = uri.replace(&self.remote_prefix, &self.local_prefix);
+        let master = without_uri(self.master.as_ref()?, &local);
+        let before = self.media.len();
+        self.media.retain(|(known, _)| known != uri);
+        if self.media.len() == before || !master.contains(STREAM_INF) {
+            return None;
+        }
+        self.master = Some(master);
         Some(self.next())
     }
 
@@ -510,6 +586,36 @@ mlhls://localhost/v/2160/index.m3u8\n";
     }
 
     #[test]
+    fn containers_are_not_mixed() {
+        // VP9 is the tallest here, so the H.264 streams, which are MPEG-TS, go.
+        let text = single_codec(MASTER);
+        assert!(text.contains("v/2160") && !text.contains("v/360") && !text.contains("v/1080"));
+        assert_eq!(text.matches(STREAM_INF).count(), 1);
+        assert_eq!(text.matches(MEDIA).count(), 3);
+        let equal = MASTER.replace("3840x2160", "1920x1080");
+        let text = single_codec(&equal);
+        assert!(!text.contains("v/2160") && text.contains("v/360") && text.contains("v/1080"));
+        assert_eq!(single_codec("#EXTM3U\nx\n"), "#EXTM3U\nx\n");
+    }
+
+    #[test]
+    fn missing_streams_are_removed() {
+        let location = "mlhls://localhost/master.m3u8";
+        let wanted = languages(&[], &[], &["es"]);
+        let live = "AVC:1080;VP9:0".parse().unwrap();
+        let mut lists = Playlists::new(location, "http://localhost:1/7".into()).unwrap();
+        assert_eq!(lists.skip(location), None);
+        lists.store(location, MASTER, Some(&live), &wanted).unwrap();
+        assert!(lists.skip("mlhls://localhost/v/360/index.m3u8").is_some());
+        assert!(lists.skip("mlhls://localhost/s/en/index.m3u8").is_some());
+        let master = lists.get("/master.m3u8").unwrap();
+        assert!(!master.contains("v/360") && !master.contains("SUBTITLES"));
+        assert!(master.contains("http://localhost:1/7/v/1080/index.m3u8"));
+        // Without the last video there is nothing to play.
+        assert_eq!(lists.skip("mlhls://localhost/v/1080/index.m3u8"), None);
+    }
+
+    #[test]
     fn language_choice() {
         let audio = |text: &str| text.lines().filter(|l| l.contains("TYPE=AUDIO")).count();
         // Sound in the language of the system: no subtitles.
@@ -554,7 +660,7 @@ mlhls://localhost/v/2160/index.m3u8\n";
         let live = "AVC:1080;HEVC:0;VP9:0;AV1:0".parse().unwrap();
         let wanted = languages(&[], &[], &["es"]);
         let location = "mlhls://localhost/master.m3u8";
-        let mut lists = Playlists::new(location, 7301).unwrap();
+        let mut lists = Playlists::new(location, "http://localhost:7301".into()).unwrap();
         assert_eq!(lists.get("/master.m3u8"), None);
         let mut next = lists.store(location, MASTER, Some(&live), &wanted).unwrap();
         let mut fetched = Vec::new();
@@ -576,7 +682,7 @@ mlhls://localhost/v/2160/index.m3u8\n";
             None
         );
         assert_eq!(lists.store(location, "<html>", None, &wanted), None);
-        assert!(Playlists::new("mlhls://localhost/x", 1).is_none());
+        assert!(Playlists::new("mlhls://localhost/x", String::new()).is_none());
     }
 
     proptest! {
@@ -584,6 +690,7 @@ mlhls://localhost/v/2160/index.m3u8\n";
         fn any_playlist_is_safe(text in "(#EXT-X-MEDIA:|#EXT-X-STREAM-INF:|#YT-EXT-CONDENSED-URL:|#EXTINF|TYPE=AUDIO|LANGUAGE=|CODECS=\"avc1.é|[A-Z=\",\r\n/:é]){0,60}") {
             let limits = "AVC:1080".parse().unwrap();
             let _ = select_languages(&filter_codecs(&text, &limits), &languages(&["en"], &[], &["é"]));
+            let _ = without_uri(&single_codec(&text), "/");
             let _ = expand_condensed(&text);
             let _ = media_uris(&text, "/");
         }

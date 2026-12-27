@@ -1575,6 +1575,7 @@ dependencies = [
  "gstreamer-video",
  "thiserror",
  "tracing",
+ "uxplay-protocol",
  "uxplay-server",
  "x11rb",
 ]
@@ -1592,7 +1593,6 @@ version = "0.1.0"
 dependencies = [
  "aes",
  "aes-gcm",
- "base64",
  "cbc",
  "crypto-bigint",
  "ctr",
@@ -1630,11 +1630,23 @@ dependencies = [
 name = "uxplay-server"
 version = "0.1.0"
 dependencies = [
- "libc",
+ "base64",
+ "md-5",
  "plist",
+ "proptest",
+ "rustix",
  "socket2",
- "thiserror",
  "tracing",
+ "uxplay-protocol",
+ "uxplay-testclient",
+]
+
+[[package]]
+name = "uxplay-testclient"
+version = "0.1.0"
+dependencies = [
+ "plist",
+ "uxplay-playfair",
  "uxplay-protocol",
 ]
 
