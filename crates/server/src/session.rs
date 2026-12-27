@@ -43,6 +43,9 @@ const PLAYLIST_RETRIES: u32 = 3;
 /// two (0.2 to 0.6 s were seen), and between the last two.
 const PAUSE_BEFORE_SEEK: Duration = Duration::from_secs(1);
 const PAUSE_AFTER_SEEK: Duration = Duration::from_millis(800);
+/// How often the client is told again whether the video plays or is paused. Its button follows
+/// these events, and it can change by itself, for example while the user looks for a position.
+const TELL_AGAIN: Duration = Duration::from_secs(2);
 /// Connections that clients may have open, as in an Apple TV.
 const MAX_CLIENT_CONNECTIONS: usize = 12;
 /// Connections that our own player may have open.
@@ -190,7 +193,7 @@ struct Video {
     /// When it was moved while it played.
     moved_at: Option<Instant>,
     /// Last state that the client was told.
-    told: Option<&'static str>,
+    told: Option<(&'static str, Instant)>,
 }
 
 #[derive(Default)]
@@ -440,7 +443,6 @@ impl Session {
             }
             if peer.remote.ip() == address {
                 info!("{id} closed: its client ended the video, and nothing else has begun");
-                self.host.release_client();
                 peer.streams = None;
                 peer.link.close();
             } else {
@@ -1244,6 +1246,8 @@ impl Session {
             .is_some_and(|at| at.elapsed() < PAUSE_AFTER_SEEK)
         {
             debug!("this pause is part of the movement: the video goes on");
+            // The client has just changed its button.
+            self.tell_playing(None);
             return;
         } else {
             video.paused_at.get_or_insert_with(Instant::now);
@@ -1265,18 +1269,28 @@ impl Session {
             debug!("the video is moved and stays paused");
             return;
         }
-        // Without a pause before, one that comes now is from the user.
-        video.moved_at = video.paused_at.take().map(|_| Instant::now());
+        // The first pause is missing if the client believed that the video was paused.
+        video.paused_at = None;
+        video.moved_at = Some(Instant::now());
         player.set_rate(video.id, 1.0);
-        let duration = match player.video_state(video.id) {
-            VideoState::Playing(state) => state.duration,
-            _ => 0.0,
+        self.tell_playing(Some(position));
+    }
+
+    /// Tells the client that the video plays, after something that changed its button.
+    fn tell_playing(&mut self, position: Option<f64>) {
+        let player = Arc::clone(&self.player);
+        let Some(video) = self.current_video_mut() else {
+            return;
         };
-        let clock = Some((duration, position));
+        let (duration, now) = match player.video_state(video.id) {
+            VideoState::Playing(state) => (state.duration, state.position),
+            _ => (0.0, 0.0),
+        };
+        let clock = Some((duration, position.unwrap_or(now)));
         let (uuid, session, number) = (&video.uuid, &video.session_id, video.number);
         let loading = fcup::state("loading", uuid, session, number, None);
         let playing = fcup::state("playing", uuid, session, number, clock);
-        video.told = Some("playing");
+        video.told = Some(("playing", Instant::now()));
         self.send_event(loading);
         self.send_event(playing);
     }
@@ -1285,6 +1299,7 @@ impl Session {
     /// of a movement, so it waits.
     fn tell_state(&mut self) {
         let player = Arc::clone(&self.player);
+        let busy = self.event_sent.is_some() || !self.events.is_empty();
         let Some(video) = self
             .current_video_mut()
             .filter(|v| v.started && !v.failed && v.finished.is_none())
@@ -1299,10 +1314,16 @@ impl Session {
             Some(_) => ("paused", None),
             None => ("playing", Some((state.duration, state.position))),
         };
-        if video.told == Some(name) {
+        let again = video
+            .told
+            .filter(|(told, _)| *told == name)
+            .map(|(_, at)| at.elapsed());
+        // At the end only the events for the end may arrive.
+        let near_end = state.duration > 0.0 && state.position + 1.0 >= state.duration;
+        if again.is_some_and(|at| at < TELL_AGAIN || near_end || busy) {
             return;
         }
-        video.told = Some(name);
+        video.told = Some((name, Instant::now()));
         let event = fcup::state(name, &video.uuid, &video.session_id, video.number, clock);
         self.send_event(event);
     }

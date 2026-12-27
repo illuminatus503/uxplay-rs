@@ -13,8 +13,6 @@ use tracing::{debug, info, warn};
 
 /// How often the announcement is checked, and tried again if it failed.
 const CHECK: Duration = Duration::from_secs(5);
-/// How long [`Announcement::hide`] lasts.
-const HIDDEN: Duration = Duration::from_secs(4);
 /// Names tried when another device has the same one.
 const MAX_NAMES: u32 = 9;
 
@@ -73,17 +71,8 @@ impl Announcement {
                 let mut announcer = Announcer::new(services, host);
                 loop {
                     announcer.check();
-                    match stopped.recv_timeout(CHECK) {
-                        Ok(()) => {
-                            info!("not announced for {} s", HIDDEN.as_secs());
-                            announcer.active = Active::None;
-                            let wait = stopped.recv_timeout(HIDDEN);
-                            if wait == Err(RecvTimeoutError::Disconnected) {
-                                break;
-                            }
-                        }
-                        Err(RecvTimeoutError::Timeout) => {}
-                        Err(RecvTimeoutError::Disconnected) => break,
+                    if stopped.recv_timeout(CHECK) != Err(RecvTimeoutError::Timeout) {
+                        break;
                     }
                 }
             })?;
@@ -91,13 +80,6 @@ impl Announcement {
             stop: Some(stop),
             thread: Some(thread),
         })
-    }
-
-    /// Disappears for a moment, so that clients stop using this receiver.
-    pub fn hide(&self) {
-        if let Some(stop) = &self.stop {
-            let _ = stop.send(());
-        }
     }
 }
 

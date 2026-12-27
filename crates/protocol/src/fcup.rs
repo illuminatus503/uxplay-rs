@@ -130,6 +130,13 @@ pub fn state(
 ) -> Vec<u8> {
     let mut params = dictionary([("uuid", uuid.into())]);
     if let Some((duration, position)) = clock.filter(|(duration, _)| *duration > 0.0) {
+        let all = || {
+            let range = [
+                ("start", Value::Real(0.0)),
+                ("duration", Value::Real(duration)),
+            ];
+            Value::Array(vec![Value::Dictionary(dictionary(range))])
+        };
         params.extend(dictionary([
             ("duration", Value::Real(duration)),
             ("position", Value::Real(position.clamp(0.0, duration))),
@@ -139,6 +146,8 @@ pub fn state(
             ("playbackBufferEmpty", false.into()),
             ("playbackBufferFull", true.into()),
             ("playbackLikelyToKeepUp", true.into()),
+            ("loadedTimeRanges", all()),
+            ("seekableTimeRanges", all()),
         ]));
     }
     let body = dictionary([

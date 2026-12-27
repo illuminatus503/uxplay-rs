@@ -483,6 +483,8 @@ fn hls_video() {
     let info = app.playback_info().unwrap();
     assert_eq!(info["position"].as_real(), Some(100.0));
     app.control.request("POST", "/scrub?position=30.5");
+    // Without this it would be part of the movement.
+    std::thread::sleep(Duration::from_secs(1));
     app.control.request("POST", "/rate?value=0.000000");
     assert!(setup.notes.has(|n| *n == Note::Seek(30.5)));
     assert!(setup.notes.has(|n| *n == Note::Rate(0.0)));
@@ -1199,6 +1201,9 @@ fn a_video_goes_on_after_a_movement() {
     assert_eq!(state_of(&app.event()), "loading");
     let event = app.event();
     assert_eq!(state_of(&event), "playing");
+    // Again after the second pause, which changed the button of the phone.
+    assert_eq!(state_of(&app.event()), "loading");
+    assert_eq!(state_of(&app.event()), "playing");
     let params = event["params"].as_dictionary().unwrap();
     assert_eq!(params["position"].as_real(), Some(300.0));
     assert_eq!(params["duration"].as_real(), Some(600.0));
@@ -1208,6 +1213,10 @@ fn a_video_goes_on_after_a_movement() {
     app.control.request("POST", "/rate?value=0.000000");
     assert_eq!(last_rate(&setup), 0.0);
     assert_eq!(state_of(&app.event()), "paused");
+    // From time to time it is told again.
+    let start = Instant::now();
+    assert_eq!(state_of(&app.event()), "paused");
+    assert!(start.elapsed() > Duration::from_secs(1));
     setup.notes.clear();
     app.control.request("POST", "/scrub?position=100.0");
     assert!(setup.notes.has(|n| *n == Note::Seek(100.0)));
@@ -1233,7 +1242,6 @@ fn after_the_last_video_the_phone_is_disconnected() {
         std::thread::sleep(Duration::from_millis(100));
     }
     assert!(start.elapsed() > Duration::from_secs(13));
-    assert!(setup.notes.has(|n| *n == Note::Released));
 }
 
 /// `playlistInsert`: at once without a video, and otherwise after the current one.

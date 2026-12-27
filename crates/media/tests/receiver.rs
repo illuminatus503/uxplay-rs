@@ -197,7 +197,7 @@ fn music_as_it_arrives() {
     let (mut phone, _screen) = mirror(&setup);
     let speaker = phone.start_audio(2);
     let packets = music(250);
-    let mut play = |from: u16, rtp: u32| {
+    let play = |from: u16, rtp: u32| {
         setup.clear();
         speaker.sync(rtp, uptime());
         for (n, packet) in packets.iter().enumerate().take(125) {
