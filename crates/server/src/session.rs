@@ -504,7 +504,7 @@ impl Session {
     }
 
     fn info(&self, id: ConnId, request: &Request) -> Response {
-        if request.has_binary_plist() {
+        if request.has_binary_plist() && !request.body.is_empty() {
             // The client wants one of our records.
             let dict = parse_dictionary(&request.body).unwrap_or_default();
             let wanted = dict
@@ -887,8 +887,10 @@ impl Session {
         let setup = AudioSetup {
             data: with_port(peer.local, self.config.ports.audio_data),
             control: with_port(peer.local, self.config.ports.audio_control),
-            client: peer.remote.ip(),
-            client_control_port: plists::uint(stream, "controlPort").unwrap_or(0),
+            client: with_port(
+                peer.remote,
+                plists::uint(stream, "controlPort").unwrap_or(0),
+            ),
             format,
             key: streams.key,
             iv: streams.iv,

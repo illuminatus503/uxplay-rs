@@ -206,6 +206,15 @@ impl Connection {
     }
 }
 
+/// A socket of the same family as an address.
+fn bind(server: SocketAddr) -> UdpSocket {
+    if server.is_ipv6() {
+        UdpSocket::bind("[::]:0").unwrap()
+    } else {
+        UdpSocket::bind("127.0.0.1:0").unwrap()
+    }
+}
+
 /// The phone's clock, for the server to ask.
 struct NtpServer {
     port: u16,
@@ -215,8 +224,8 @@ struct NtpServer {
 }
 
 impl NtpServer {
-    fn start() -> Self {
-        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    fn start(server: SocketAddr) -> Self {
+        let socket = bind(server);
         socket
             .set_read_timeout(Some(Duration::from_millis(50)))
             .unwrap();
@@ -306,10 +315,17 @@ impl Phone {
         Self {
             server,
             control,
-            ntp: Some(NtpServer::start()),
+            ntp: Some(NtpServer::start(server)),
             key: [0; 16],
             iv: [0x44; 16],
         }
+    }
+
+    /// The same address with another port. Link-local ones must keep their interface.
+    fn at(&self, port: u16) -> SocketAddr {
+        let mut address = self.server;
+        address.set_port(port);
+        address
     }
 
     /// FairPlay and the first `SETUP`.
@@ -386,7 +402,7 @@ impl Phone {
             ("streamConnectionID", id.into()),
         ]));
         let port = u16::try_from(ready["dataPort"].as_unsigned_integer().unwrap()).unwrap();
-        let stream = TcpStream::connect(SocketAddr::new(self.server.ip(), port)).unwrap();
+        let stream = TcpStream::connect(self.at(port)).unwrap();
         Screen {
             stream,
             encoder: Encoder::new(&self.key, id),
@@ -395,7 +411,7 @@ impl Phone {
 
     /// Starts a sound stream of format `ct`.
     pub fn start_audio(&mut self, ct: u64) -> Speaker {
-        let control = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let control = bind(self.server);
         control.set_read_timeout(Some(TIMEOUT)).unwrap();
         let ready = self.stream(dictionary([
             ("type", 96u64.into()),
@@ -409,10 +425,10 @@ impl Phone {
         ]));
         let to = |name: &str| {
             let port = ready[name].as_unsigned_integer().unwrap();
-            SocketAddr::new(self.server.ip(), u16::try_from(port).unwrap())
+            self.at(u16::try_from(port).unwrap())
         };
         Speaker {
-            data: UdpSocket::bind("127.0.0.1:0").unwrap(),
+            data: bind(self.server),
             control,
             data_to: to("dataPort"),
             control_to: to("controlPort"),

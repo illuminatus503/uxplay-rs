@@ -17,13 +17,26 @@ phone. **Nothing has been tried with a real iPhone, on a real screen or with a r
 | Command line, startup file, languages, files for register, key, DACP and beacon | unit tests in `crates/app` |
 | Program: two receivers at once, end with SIGTERM | `crates/app/tests/program.rs` |
 
-Tried by hand on Arch Linux: announcement through Avahi and without it; the answers to `/info`,
-`/server-info` and `OPTIONS` are equal to those of UxPlay 1.74; the simulated phone
-(`crates/testclient/examples/phone.rs`) also works with UxPlay itself.
+Tried by hand on Arch Linux:
+
+- Announcement through Avahi, and without it, seen with `avahi-browse`. The records of
+  `_raop._tcp` are the same as those of UxPlay.
+- The property lists that answer `/info`, `/server-info` and each `SETUP` have the same contents as
+  those of UxPlay 1.74, except the port numbers.
+- The simulated phone (`crates/testclient/examples/phone.rs`) also works with UxPlay itself. It
+  works with uxplay-rs over link-local IPv6 too, which is what an iPhone usually chooses.
+- 400 rounds of mirror → video → mirror: no failure, memory constant at 100 MB with the test data.
+- `tools/`: 215 malformed requests without a crash; a download that stops for 12 s gives a pause
+  of 2 to 3 s; with 85 % of the needed speed, 31 s of video are seen in 38 s; 24 ends by SIGTERM, the
+  slowest in 0.26 s.
 
 ## Done but not tested
 
-- The X11 window: black between videos, full screen, F11 and Alt+Return, closing it.
+- The X11 window: black between videos, full screen, F11 and Alt+Return, closing it. There is no
+  virtual X server here, and the real screen was in use.
+- A video that is prepared behind a mirror in the same X11 window (`Output::ScreenLater`). The tests
+  use other sinks, which take the path through `Output::Nowhere`. Look first at whether the picture
+  of the mirror survives a video that cannot be played.
 - Real sinks: `xvimagesink`, `kmssink`, `alsasink`, `pipewiresink`, Wayland.
 - AAC-LC and PCM sound (no client is known to send them); H.265 pictures (`-h265`).
 - The cover of the music on the screen (`-ca`), `-vrtp`, `-artp`, `-f`, `-r`.
@@ -42,6 +55,7 @@ Tried by hand on Arch Linux: announcement through Avahi and without it; the answ
 - The playlists of a video contain one family of codecs, the one with the tallest picture.
 - A playlist of a video that the client does not send is left out, if it is not essential.
 - `/stop` from an old session does not stop a newer video.
+- A session without FairPlay (`/fp-setup`) is refused.
 - Lost packets of sound are given up after a time instead of blocking the rest.
 - A sound output that fails is tried again, and the picture goes on.
 - Late pictures are shown, not dropped. If the decoder is more than 300 pictures behind, it

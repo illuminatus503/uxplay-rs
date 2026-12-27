@@ -190,6 +190,8 @@ fn server_config(settings: &Settings, name: &str) -> Result<Config, String> {
 }
 
 fn run(settings: &Settings) -> Result<(), String> {
+    // First of all, so that a signal is never lost.
+    let mut signals = Signals::new([SIGINT, SIGTERM, SIGHUP]).map_err(|e| e.to_string())?;
     let mut name = settings.name.clone();
     if settings.add_hostname {
         let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
@@ -199,6 +201,9 @@ fn run(settings: &Settings) -> Result<(), String> {
     }
     info!("uxplay-rs {}: \"{name}\"", env!("CARGO_PKG_VERSION"));
     let media = settings.media(&name);
+    if media.keep_window && !media.uses_x11_window() {
+        warn!("-nc has no effect without ximagesink or xvimagesink");
+    }
     let mut missing = uxplay_media::missing_elements(&media).map_err(|e| e.to_string())?;
     if settings.hls {
         let is_missing = |name: &&str| !uxplay_media::has_element(name);
@@ -224,8 +229,6 @@ fn run(settings: &Settings) -> Result<(), String> {
     info!("device id {}", receiver.device_id);
 
     let (notices, inbox) = mpsc::channel();
-    // Before the threads start, so that a signal is never lost.
-    let mut signals = Signals::new([SIGINT, SIGTERM, SIGHUP]).map_err(|e| e.to_string())?;
     let sender = notices.clone();
     std::thread::spawn(move || {
         for _ in signals.forever() {
@@ -264,7 +267,8 @@ fn run(settings: &Settings) -> Result<(), String> {
             txt: receiver.airplay_txt(),
         },
     ];
-    let announcement = Announcement::start(services).map_err(|e| e.to_string())?;
+    let host = format!("uxplay-{}", receiver.device_id.to_string().replace(':', ""));
+    let announcement = Announcement::start(services, host).map_err(|e| e.to_string())?;
     let result = main_loop(settings, &inbox, &server);
     // Something in GStreamer or the network could hold us: then the system cleans up.
     std::thread::spawn(|| {

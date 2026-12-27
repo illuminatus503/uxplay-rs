@@ -8,7 +8,7 @@ use proptest::prelude::*;
 use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use uxplay_protocol::fcup::Playback;
 use uxplay_protocol::http::{Buffer, Protocol, Request};
@@ -221,10 +221,81 @@ fn requests_about_a_video_are_signs_of_life() {
     assert!(app.control.is_closed());
 }
 
+/// While a video plays, silence is normal: an iPhone may say nothing for 30 s. Any request, also
+/// `/playback-info`, begins a new period of 75 s.
+#[test]
+fn silence_during_a_video() {
+    #[derive(Default)]
+    struct Closed(AtomicBool);
+    impl Link for Closed {
+        fn send(&self, _: &[u8]) -> io::Result<()> {
+            Ok(())
+        }
+        fn close(&self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    let notes = Arc::new(Notes::default());
+    let recorder = Arc::new(Recorder(notes));
+    let mut session = Session::new(config(true, Auth::Open), 7000, recorder.clone(), recorder);
+    let link = Arc::new(Closed::default());
+    let address = "192.0.2.1:7000".parse().unwrap();
+    let id = session.connect(link.clone(), address, address).unwrap();
+    let request = |method: &str, target: &str, body: Vec<u8>, session: &mut Session| {
+        let head = format!(
+            "{method} {target} HTTP/1.1\r\nX-Apple-Session-ID: s\r\nContent-Type: {BINARY}\r\n\
+             Content-Length: {}\r\n\r\n",
+            body.len()
+        );
+        let mut data = head.into_bytes();
+        data.extend(body);
+        let mut buffer = Buffer::default();
+        buffer.push(&data);
+        let request = buffer.next_request().unwrap().unwrap();
+        session.handle(id, &request).unwrap()
+    };
+    let play = to_binary(dictionary([
+        ("uuid", "v".into()),
+        ("Content-Location", "http://192.0.2.1/v.m3u8".into()),
+    ]));
+    let closed = || link.0.load(Ordering::Relaxed);
+    let later = |seconds| Instant::now() + Duration::from_secs(seconds);
+    request("GET", "/server-info", Vec::new(), &mut session);
+    session.tick(later(14));
+    assert!(!closed());
+    request("POST", "/play", play, &mut session);
+    session.tick(later(74));
+    assert!(!closed());
+    std::thread::sleep(Duration::from_millis(1500));
+    let before = Instant::now();
+    request("GET", "/playback-info", Vec::new(), &mut session);
+    session.tick(before + Duration::from_millis(74_500));
+    assert!(!closed());
+    session.tick(later(76));
+    assert!(closed());
+}
+
+/// An iPhone usually connects with IPv6.
+#[test]
+fn ipv6() {
+    let setup = common::start_at("::1".parse().unwrap(), config(true, Auth::Open));
+    let mut phone = Phone::connect(setup.address, Pairing::Legacy, true);
+    let mut screen = phone.start_mirror();
+    screen.parameters(SPS, PPS, uptime());
+    screen.frame(&[b"\x65picture"], uptime());
+    shown(&setup, b"\x65picture");
+    losses(&setup, &mut phone);
+    assert!(phone.clock_requests() > 0);
+}
+
 #[test]
 fn sound_with_losses() {
     let setup = open(false);
     let mut phone = Phone::connect(setup.address, Pairing::None, false);
+    losses(&setup, &mut phone);
+}
+
+fn losses(setup: &Setup, phone: &mut Phone) {
     let speaker = phone.start_audio(8);
     let payload = |seq: u16| vec![seq as u8; 50];
     speaker.sync(48_000, uptime());

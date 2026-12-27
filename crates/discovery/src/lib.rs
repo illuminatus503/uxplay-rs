@@ -60,12 +60,15 @@ pub struct Announcement {
 }
 
 impl Announcement {
-    pub fn start(services: Vec<Service>) -> std::io::Result<Self> {
+    /// `host` is used only without Avahi. It must not be the name of the computer: if Avahi is
+    /// running after all, for example out of our reach, it would take that for a conflict and
+    /// give the computer another name.
+    pub fn start(services: Vec<Service>, host: String) -> std::io::Result<Self> {
         let (stop, stopped) = mpsc::channel();
         let thread = thread::Builder::new()
             .name("discovery".into())
             .spawn(move || {
-                let mut announcer = Announcer::new(services);
+                let mut announcer = Announcer::new(services, host);
                 loop {
                     announcer.check();
                     if stopped.recv_timeout(CHECK) != Err(RecvTimeoutError::Timeout) {
@@ -97,6 +100,7 @@ enum Active {
 
 struct Announcer {
     services: Vec<Service>,
+    host: String,
     active: Active,
     attempt: u32,
     /// Whether the user already knows that it does not work.
@@ -104,9 +108,10 @@ struct Announcer {
 }
 
 impl Announcer {
-    fn new(services: Vec<Service>) -> Self {
+    fn new(services: Vec<Service>, host: String) -> Self {
         Self {
             services,
+            host,
             active: Active::None,
             attempt: 1,
             warned: false,
@@ -115,7 +120,9 @@ impl Announcer {
 
     fn check(&mut self) {
         match &self.active {
-            Active::Own { .. } => return,
+            // Avahi may have been started since.
+            Active::Own { .. } if !avahi::is_running() => return,
+            Active::Own { .. } => info!("Avahi is running now"),
             Active::Avahi(group) => match group.check() {
                 Ok(()) => return,
                 Err(Error::Collision) if self.attempt < MAX_NAMES => {
@@ -131,16 +138,27 @@ impl Announcer {
             Active::None => {}
         }
         self.active = Active::None;
-        match avahi::Group::announce(&self.services, self.attempt) {
-            Ok(group) => {
-                info!("announced through Avahi");
-                self.active = Active::Avahi(group);
-                self.warned = false;
-                return;
+        loop {
+            match avahi::Group::announce(&self.services, self.attempt) {
+                Ok(group) => {
+                    info!("announced through Avahi");
+                    self.active = Active::Avahi(group);
+                    self.warned = false;
+                    return;
+                }
+                // Another service of this computer has the name.
+                Err(Error::Collision) if self.attempt < MAX_NAMES => self.attempt += 1,
+                Err(error) => {
+                    debug!("Avahi: {error}");
+                    break;
+                }
             }
-            Err(error) => debug!("Avahi: {error}"),
         }
-        match Own::announce(&self.services) {
+        if avahi::is_running() {
+            // It only failed now: two responders would disturb each other.
+            return;
+        }
+        match Own::announce(&self.services, &self.host) {
             Ok(own) => {
                 info!("announced without Avahi");
                 self.active = Active::Own { _responder: own };
@@ -158,11 +176,8 @@ impl Announcer {
 struct Own(mdns_sd::ServiceDaemon);
 
 impl Own {
-    fn announce(services: &[Service]) -> Result<Self, Error> {
+    fn announce(services: &[Service], host: &str) -> Result<Self, Error> {
         let own = Self(mdns_sd::ServiceDaemon::new()?);
-        let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
-        let host = host.trim().split('.').next().unwrap_or_default();
-        let host = if host.is_empty() { "uxplay" } else { host };
         for service in services {
             let info = mdns_sd::ServiceInfo::new(
                 &format!("{}.local.", service.kind),
@@ -208,7 +223,7 @@ mod tests {
     #[test]
     fn stops() {
         let start = std::time::Instant::now();
-        drop(Announcement::start(Vec::new()).unwrap());
+        drop(Announcement::start(Vec::new(), "prueba".into()).unwrap());
         assert!(start.elapsed() < Duration::from_secs(10));
     }
 }

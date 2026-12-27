@@ -1,6 +1,6 @@
 //! A server with a player that only takes notes.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -218,13 +218,17 @@ pub fn config(hls: bool, auth: Auth) -> Config {
 
 /// Starts a server on its own block of fixed ports between 7300 and 7399, skipping those that
 /// another program is using.
-pub fn start(mut config: Config) -> Setup {
+pub fn start(config: Config) -> Setup {
+    start_at(IpAddr::V4(Ipv4Addr::LOCALHOST), config)
+}
+
+pub fn start_at(local: IpAddr, mut config: Config) -> Setup {
     static NEXT: AtomicU16 = AtomicU16::new(0);
-    let local = IpAddr::V4(Ipv4Addr::LOCALHOST);
     let is_free = |port: &u16| {
         (*port..port + 5).all(|p| {
-            TcpListener::bind((Ipv4Addr::UNSPECIFIED, p)).is_ok()
-                && UdpSocket::bind((Ipv4Addr::UNSPECIFIED, p)).is_ok()
+            // This covers both families.
+            TcpListener::bind((Ipv6Addr::UNSPECIFIED, p)).is_ok()
+                && UdpSocket::bind((Ipv6Addr::UNSPECIFIED, p)).is_ok()
         })
     };
     let port = std::iter::repeat_with(|| 7300 + 5 * (NEXT.fetch_add(1, Ordering::Relaxed) % 20))

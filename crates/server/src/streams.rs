@@ -5,7 +5,7 @@ use crate::clock::{SyncClock, now};
 use crate::player::{AudioFeed, AudioFormat, Frame, Id, Player, Sound, VideoFeed};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::io::{self, ErrorKind, Read};
-use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
@@ -335,9 +335,8 @@ pub struct Audio {
 pub struct AudioSetup {
     pub data: SocketAddr,
     pub control: SocketAddr,
-    pub client: IpAddr,
-    /// 0 if the client cannot send packets again.
-    pub client_control_port: u16,
+    /// Where to ask for lost packets. The port is 0 if the client cannot send them again.
+    pub client: SocketAddr,
     pub format: AudioFormat,
     pub key: Key,
     pub iv: Key,
@@ -357,12 +356,12 @@ impl Audio {
         data.set_nonblocking(true)?;
         control.set_nonblocking(true)?;
         let flush = Arc::new(AtomicBool::new(false));
-        let can_resend = setup.client_control_port != 0;
+        let can_resend = setup.client.port() != 0;
         let mut receiver = AudioReceiver {
             id,
             format: setup.format,
             packets: Receiver::new(setup.format.codec, setup.key, setup.iv, can_resend),
-            client: SocketAddr::new(setup.client, setup.client_control_port),
+            client: setup.client,
             clock,
             player: Arc::clone(&player),
             feed: None,

@@ -58,6 +58,20 @@ impl Group {
     }
 }
 
+/// Whether Avahi can be reached.
+pub fn is_running() -> bool {
+    let state: Result<i32, zbus::Error> = block_on(async {
+        let connection = zbus::connection::Builder::system()
+            .method_timeout(TIMEOUT)
+            .build()
+            .await?;
+        let server = "org.freedesktop.Avahi.Server";
+        let server = Proxy::new_owned(connection, BUS_NAME, "/", server).await?;
+        server.call("GetState", &()).await
+    });
+    state.is_ok()
+}
+
 async fn create(connection: Connection) -> Result<Proxy<'static>, Error> {
     let server = "org.freedesktop.Avahi.Server";
     let server = Proxy::new_owned(connection.clone(), BUS_NAME, "/", server).await?;
