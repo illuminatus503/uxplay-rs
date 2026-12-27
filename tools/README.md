@@ -10,4 +10,5 @@ a folder with: a link `uxplay-NAME` to each binary, these scripts, and `hls/` wi
 | `red.py ./uxplay-NAME PORT` | Malformed data, second `/reverse`, old `/stop`, early seek. `ok.mp4` is served by `python3 -m http.server 8831` in `hls/`. Its test 647 leaves out FairPlay, which uxplay-rs demands: there it always fails, and `ports_are_free_after_a_broken_stream` tests the same |
 | `lento.py`, then `rec.py NAME PORT corte` or `justo` | A download that stops for 12 s, or has 85 % of the needed speed |
 | `vent.py ./uxplay-NAME` | How long the window stays, with `xvimagesink` on the X server `:9`: 2.5 s after a stop with the control connection open, 0.5 s without clients, 1.6 s if the client vanishes |
+| `cerrar.py ./uxplay-NAME` | Closes that window six times during a video: all connections must end, and the program must go on. It needs `vent.py` |
 | `term.py` | SIGTERM at any moment, also just after `/play` |
