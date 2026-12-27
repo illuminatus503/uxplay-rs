@@ -64,7 +64,8 @@ Tried by hand on Arch Linux:
 
 ## Not available
 
-- `-mp4` (recording), `-vdmp`, `-admp` (dumps), `-FPSdata`, `-p2p` (macOS): they give an error.
+- `-mp4` (recording) gives an error. This is a decision: the user of this version does not need it.
+- `-vdmp`, `-admp` (dumps), `-FPSdata`, `-p2p` (macOS): they give an error.
 - `fairplay_v2`, which UxPlay uses for the Music program of macOS.
 - Systems other than Linux.
 
@@ -84,6 +85,8 @@ Tried by hand on Arch Linux:
 - With `-vsync no`, sound that arrives late moves the rest at most to 0.6 s after its arrival, and
   this goes back to 0.23 s when the network is good again. In UxPlay it only grows.
 - After running out of data, a video goes on at 30 % of the buffer or when it grows no more.
+- For the limits of `-custom`, the height of an upright video is its short side: 1080x1920 counts as
+  1080. In UxPlay the limit 1080 leaves only 480x854.
 - `-nofreeze` is always on.
 
 ## Next step

@@ -138,8 +138,12 @@ fn playable(info: &str, limits: &CodecLimits) -> bool {
         Some("av01") => limits.av1,
         _ => return false,
     };
+    // An upright video of 1080x1920 is as much work as a wide one, and is also called "1080p".
     let height = get("RESOLUTION")
-        .and_then(|r| r.split_once('x')?.1.parse::<u32>().ok())
+        .and_then(|r| {
+            let (width, height) = r.split_once('x')?;
+            Some(width.parse::<u32>().ok()?.min(height.parse().ok()?))
+        })
         .unwrap_or(0);
     let fps = get("FRAME-RATE")
         .and_then(|f| f.parse::<f32>().ok())
@@ -580,6 +584,9 @@ mlhls://localhost/v/2160/index.m3u8\n";
         let low: CodecLimits = "AVC:1080,720;VP9:0".parse().unwrap();
         let text = filter_codecs(MASTER, &low);
         assert!(text.contains("v/360") && !text.contains("v/1080"));
+        // Upright.
+        let text = filter_codecs(&MASTER.replace("1920x1080", "1080x1920"), &live);
+        assert!(text.contains("v/1080"));
         for bad in ["AVC", "AVC:x", "AVC:720,1080", "XYZ:1"] {
             assert!(bad.parse::<CodecLimits>().is_err(), "{bad}");
         }
