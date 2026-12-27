@@ -145,6 +145,13 @@ this same server. Two repairs happen on the way:
 - YouTube's segments begin with arbitrary MPEG-TS continuity counters. `tsdemux` takes that for a
   loss and drops key frames, so the counters are renumbered before it.
 
+The waits of a video were measured with `tools/carga.py`. Most of them come from downloading the same
+thing twice or too much, so:
+
+- `Buffering` measures how fast film arrives while the video waits, and needs less if it is fast.
+- `start-bitrate` is the best quality for the first video, and the measured speed for the next
+  ones. `connection-speed` would fix the quality for the whole video.
+
 ## Errors
 
 - Network data can never cause a panic. Parsers return `Result`, and slices are read with checked

@@ -84,7 +84,11 @@ Tried by hand on Arch Linux:
 - All AAC-ELD packets go to the decoder; UxPlay drops those with an unusual first byte.
 - With `-vsync no`, sound that arrives late moves the rest at most to 0.6 s after its arrival, and
   this goes back to 0.23 s when the network is good again. In UxPlay it only grows.
-- After running out of data, a video goes on at 30 % of the buffer or when it grows no more.
+- After running out of data, a video goes on at 30 % of the buffer, when it grows no more, or with
+  one second of film if the network brings 1.5 times what the film needs. UxPlay waits for 100 %.
+- The quality of a video can change while it plays. It begins with the best one, as in UxPlay, or
+  with what the network allowed the last time. UxPlay always stays with the best one, and stops
+  if the network does not allow it.
 - For the limits of `-custom`, the height of an upright video is its short side: 1080x1920 counts as
   1080. In UxPlay the limit 1080 leaves only 480x854.
 - `-nofreeze` is always on.

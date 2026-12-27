@@ -1,6 +1,7 @@
 //! A video that the player downloads by itself: HLS, or a file on a web server.
 
 use crate::buffering::Buffering;
+use crate::download::Download;
 use crate::pipe::{Pipe, Waker, describe};
 use crate::window::Window;
 use crate::{Error, Options, ts};
@@ -14,7 +15,7 @@ use uxplay_server::player::Id;
 
 /// Time in which a video must become playable.
 const LOAD_TIMEOUT: Duration = Duration::from_secs(20);
-/// Start with the best quality that is allowed, instead of the lowest one.
+/// The old playbin has no first quality, only a fixed speed in kbit/s: the best one is taken.
 const CONNECTION_SPEED: u64 = 20_000;
 
 /// Where the output of a video goes.
@@ -53,6 +54,7 @@ pub struct Video {
     /// Where to go when that becomes possible.
     pub seek: Option<f64>,
     buffering: Buffering,
+    download: Download,
     duration: Option<gst::ClockTime>,
     /// Start and end of the part where it is possible to seek.
     seekable: Option<(u64, u64)>,
@@ -68,13 +70,52 @@ fn seconds(time: u64) -> f64 {
     time as f64 / 1e9
 }
 
+/// Notes the size of the picture in the log, also when the quality changes.
+fn tell_quality(sink: &gst::Element) {
+    let Some(pad) = sink.static_pad("sink") else {
+        return;
+    };
+    pad.connect_caps_notify(|pad| {
+        let caps = pad.current_caps();
+        let size = caps.as_ref().and_then(|c| c.structure(0)).and_then(|s| {
+            let size = (s.get::<i32>("width").ok()?, s.get::<i32>("height").ok()?);
+            Some((size, s.get::<gst::Fraction>("framerate").ok()))
+        });
+        if let Some(((width, height), rate)) = size {
+            let rate = rate.map_or(0.0, |r| f64::from(r.numer()) / f64::from(r.denom().max(1)));
+            info!("the picture has {width}x{height} at {rate:.0} per second");
+        }
+    });
+}
+
+/// Start and end of the part where it is possible to seek. The outer `None`: it does not say.
+fn seekable(element: &gst::Element) -> Option<Option<(u64, u64)>> {
+    let mut query = gst::query::Seeking::new(gst::Format::Time);
+    if !element.query(&mut query) {
+        return None;
+    }
+    let (possible, start, end) = query.result();
+    let time = |value| match value {
+        gst::GenericFormattedValue::Time(time) => time.map(gst::ClockTime::nseconds),
+        _ => None,
+    };
+    Some(time(start).zip(time(end)).filter(|_| possible))
+}
+
+/// The nearest possible place, in nanoseconds.
+fn within(position: f64, (start, end): (u64, u64)) -> u64 {
+    // The very end would finish the video at once.
+    let last = end.saturating_sub(1000);
+    ((position * 1e9) as u64).min(last).max(start)
+}
+
 impl Video {
     pub fn start(
         id: Id,
         url: &str,
-        start: f64,
         output: Output,
         options: &Options,
+        speed: Option<u32>,
         waker: Waker,
         window: Option<Arc<Window>>,
     ) -> Result<Self, Error> {
@@ -97,6 +138,7 @@ impl Video {
         {
             video_sink.set_property("show-preroll-frame", false);
         }
+        tell_quality(&video_sink);
         pipeline.set_property("video-sink", &video_sink);
         pipeline.set_property("audio-sink", sink(&choose(&options.audio_sink))?);
         let flags = pipeline.property_value("flags");
@@ -109,7 +151,11 @@ impl Video {
         {
             pipeline.set_property_from_value("flags", &flags);
         }
-        pipeline.set_property("connection-speed", CONNECTION_SPEED);
+        if options.playbin == 2 {
+            pipeline.set_property("connection-speed", CONNECTION_SPEED);
+        }
+        // A fixed speed would forbid playbin3 to change the quality.
+        let download = Download::install(&pipeline, speed);
         pipeline.set_property("uri", url);
         ts::install(&pipeline);
         let pipe = Pipe::new(pipeline, waker, window)?;
@@ -123,8 +169,9 @@ impl Video {
             since: Instant::now(),
             ready: false,
             playing: true,
-            seek: Some(start).filter(|s| *s > 0.0),
+            seek: None,
             buffering: Buffering::default(),
+            download,
             duration: None,
             seekable: None,
         })
@@ -175,7 +222,8 @@ impl Video {
                 }
             }
             View::Buffering(buffering) => {
-                self.update_buffering(|b| b.update(buffering.percent(), Instant::now()));
+                let level = self.download.level();
+                self.update_buffering(|b| b.update(buffering.percent(), level, Instant::now()));
             }
             View::DurationChanged(_) => self.duration = None,
             View::Latency(_) => {
@@ -240,6 +288,11 @@ impl Video {
     }
 
     /// Goes to a position, or remembers it until the video is loaded.
+    /// To be called right after `start`: the position where it begins.
+    pub fn begin_at(&mut self, position: f64) {
+        self.seek = Some(position).filter(|p| *p > 0.0);
+    }
+
     pub fn seek_to(&mut self, position: f64) {
         self.seek = Some(position);
         self.query();
@@ -250,16 +303,14 @@ impl Video {
         if self.duration.is_none() {
             self.duration = self.pipe.pipeline.query_duration();
         }
-        let mut query = gst::query::Seeking::new(gst::Format::Time);
-        if self.pipe.pipeline.query(&mut query) {
-            let (possible, start, end) = query.result();
-            let time = |value| match value {
-                gst::GenericFormattedValue::Time(time) => time.map(gst::ClockTime::nseconds),
-                _ => None,
-            };
-            let range = time(start).zip(time(end));
-            self.seekable = range.filter(|_| possible);
+        if let Some(seekable) = seekable(self.pipe.pipeline.upcast_ref()) {
+            self.seekable = seekable;
         }
+    }
+
+    /// Measured speed of the network, in bits per second.
+    pub fn speed(&self) -> Option<u32> {
+        self.download.speed()
     }
 
     fn try_seek(&mut self) {
@@ -269,9 +320,7 @@ impl Video {
         let (Some(position), Some((start, end))) = (self.seek, self.seekable) else {
             return;
         };
-        let wanted = (position * 1e9) as u64;
-        // The very end would finish the video at once.
-        let target = wanted.min(end.saturating_sub(1000)).max(start);
+        let target = within(position, (start, end));
         info!("the video goes to {:.1} s", seconds(target));
         self.seek = None;
         let flags = gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE;
@@ -279,6 +328,7 @@ impl Video {
         if self.pipe.pipeline.seek_simple(flags, target).is_err() {
             warn!("the video cannot go there");
         }
+    }
     }
 
     /// What the client is told.

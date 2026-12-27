@@ -112,6 +112,7 @@ impl GstPlayer {
             audio: None,
             preparing: None,
             video: None,
+            speed: None,
             cover: None,
             title: String::new(),
             image: None,
@@ -227,6 +228,8 @@ struct Actor {
     /// A video that is not visible yet. It may exist together with a mirror.
     preparing: Option<Video>,
     video: Option<Video>,
+    /// Speed of the network that the last video measured, in bits per second.
+    speed: Option<u32>,
     cover: Option<Cover>,
     title: String,
     image: Option<Vec<u8>>,
@@ -509,8 +512,9 @@ impl Actor {
 
     fn prepare(&mut self, id: Id, url: &str, start: f64, output: Output) {
         let (waker, window) = (self.waker.clone(), self.window.clone());
-        match Video::start(id, url, start, output, &self.options, waker, window) {
-            Ok(video) => {
+        match Video::start(id, url, output, &self.options, self.speed, waker, window) {
+            Ok(mut video) => {
+                video.begin_at(start);
                 video.set_gain(self.gain());
                 self.preparing = Some(video);
             }
@@ -564,6 +568,7 @@ impl Actor {
                 }
             }
         }
+        self.speed = self.video.as_ref().and_then(Video::speed).or(self.speed);
         if let Some(video) = &mut self.video
             && let Some(state) = video.state()
         {

@@ -13,4 +13,21 @@ a folder with: a link `uxplay-NAME` to each binary, these scripts, and `hls/` wi
 | `cerrar.py ./uxplay-NAME` | Closes that window six times during a video: all connections must end, and the program must go on. It needs `vent.py` |
 | `cambio.py NAME PORT` | As YouTube on an iPhone: another video, with a seek to 20 s before its playlists are here (some 25 s must be reached), and then a web server that only answers 404. It needs `red.py`, and in `hls/` 60 s in pieces of 6 s with the same list as `m.m3u8` and `l.m3u8` |
 | `son.py ./BINARY PORT SECONDS STALL_MS LOSS EVERY` | Sound through a bad network: breaks, clicks and delay of what a speaker would play. It makes its own PulseAudio sink, and needs `stalls` (an example of `testclient`) and `crates/media/tests/data/tone.eld` |
+| `carga.py ./BINARY PORT MBIT RTT_MS [START]` | How long a video needs to move after `/play` and after each seek, through a network with that speed and latency, and which qualities were loaded. `hls/` needs 90 s in several qualities: see below |
 | `term.py` | SIGTERM at any moment, also just after `/play` |
+
+The qualities for `carga.py`, in pieces of 5 s:
+
+```sh
+echo '#EXTM3U' > master.m3u8
+for v in "144 256 290" "240 426 600" "360 640 1100" "480 854 1700" "720 1280 3000" "1080 1920 5200"
+do
+    set -- $v
+    ffmpeg -f lavfi -i "testsrc2=s=$2x$1:r=30,noise=alls=14:allf=t" -f lavfi -i sine=440 -t 90 \
+        -c:v libx264 -preset superfast -pix_fmt yuv420p -b:v ${3}k -minrate ${3}k -maxrate ${3}k \
+        -bufsize $(($3 * 2))k -g 150 -keyint_min 150 -sc_threshold 0 -c:a aac -b:a 128k \
+        -f hls -hls_time 5 -hls_playlist_type vod -hls_segment_filename "p$1_%02d.ts" p$1.m3u8
+    echo "#EXT-X-STREAM-INF:BANDWIDTH=$((($3 + 150) * 1100)),RESOLUTION=$2x$1,FRAME-RATE=30,CODECS=\"avc1.640028,mp4a.40.2\"" >> master.m3u8
+    echo p$1.m3u8 >> master.m3u8
+done
+```

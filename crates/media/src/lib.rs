@@ -4,6 +4,7 @@
 mod audio;
 mod buffering;
 mod cover;
+mod download;
 mod hold;
 mod margin;
 mod mirror;
