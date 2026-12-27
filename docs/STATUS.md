@@ -15,6 +15,7 @@ phone. **Nothing has been tried with a real iPhone, on a real screen or with a r
 | Videos: HLS from a web server and through the reversed connection, segments with broken continuity counters, pause, early seeks, addresses that cannot be played | the same |
 | Mirror → video → mirror with the commands in every order | the same (`ROUNDS=400` for longer) |
 | How long the X11 window stays: 0.3 s without clients, 2.5 s with one connection, 8 s with more, 25 s for a video that loads | unit tests in `crates/media/src/hold.rs`; the number of connections, and a client that vanishes, in `sessions.rs` |
+| Another video with a seek before its playlists are here; late requests after a stop; files or a live list that disappear (the client is told) | `sessions.rs` and `receiver.rs` |
 | Command line, startup file, languages, files for register, key, DACP and beacon | unit tests in `crates/app` |
 | Program: two receivers at once, end with SIGTERM | `crates/app/tests/program.rs` |
 

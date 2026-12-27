@@ -252,6 +252,96 @@ fn video_with_playlists_from_the_client() {
     wait("movement", || position(&mut app).is_some_and(|p| p > 0.5));
 }
 
+/// As an iPhone with YouTube: another video, and a seek before its playlists are here.
+#[test]
+fn another_video_with_a_seek() {
+    let setup = start(|_| {});
+    let mut app = VideoApp::connect(setup.address, "s1");
+    let list = web().files.lock().unwrap()["/list.m3u8"].clone();
+    let list = String::from_utf8(list).unwrap();
+    let master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=320x180,\
+                  CODECS=\"avc1.42c00c,mp4a.40.2\"\nmlhls://localhost/media.m3u8\n";
+    app.playlists.insert(MASTER.into(), master.into());
+    app.playlists
+        .insert("mlhls://localhost/media.m3u8".into(), list);
+    app.play("old", &web().url("/list.m3u8"), 0.0);
+    wait("the old video", || {
+        position(&mut app).is_some_and(|p| p > 0.5)
+    });
+    let old = setup.pictures()[0].sink;
+    app.play("new", MASTER, 0.0);
+    app.control.request("POST", "/rate?value=1.000000");
+    app.control.request("POST", "/scrub?position=5.000000");
+    let before = setup.pictures().len();
+    std::thread::sleep(Duration::from_millis(500));
+    let pictures = setup.pictures();
+    assert!(pictures.len() > before && pictures.iter().all(|p| p.sink == old));
+    app.serve_playlists(2);
+    let mut first = 0.0;
+    wait("the new video", || {
+        first = position(&mut app).unwrap_or_default();
+        first > 0.0
+    });
+    assert!((4.9..7.0).contains(&first), "{first}");
+}
+
+/// Nothing comes back after a stop, not even the previous video when the new one was still
+/// waiting for its playlists.
+#[test]
+fn quiet_after_a_stop() {
+    let setup = start(|_| {});
+    for waiting in [false, true] {
+        let mut app = VideoApp::connect(setup.address, "s1");
+        app.play("v1", &web().url("/list.m3u8"), 0.0);
+        wait("the video", || position(&mut app).is_some_and(|p| p > 0.3));
+        if waiting {
+            app.play("v2", MASTER, 0.0);
+        }
+        app.control.request("POST", "/stop");
+        std::thread::sleep(Duration::from_millis(300));
+        let before = setup.pictures().len();
+        for target in ["/rate?value=1.0", "/scrub?position=5.0"] {
+            assert_eq!(app.control.request("POST", target).status, 200);
+        }
+        std::thread::sleep(Duration::from_millis(700));
+        assert_eq!(setup.pictures().len(), before, "waiting: {waiting}");
+        assert!(app.playback_info().is_none());
+    }
+}
+
+/// The files, or the list of a live video, disappear in the middle: a few attempts, and the
+/// client is told.
+#[test]
+fn files_that_disappear() {
+    for live in [false, true] {
+        let web = web_film(40);
+        if live {
+            let mut files = web.files.lock().unwrap();
+            let list = files.get_mut("/list.m3u8").unwrap();
+            let text = String::from_utf8(list.clone()).unwrap();
+            assert!(text.contains("#EXT-X-ENDLIST"));
+            *list = text.replace("#EXT-X-ENDLIST", "").into_bytes();
+        }
+        let setup = start(|_| {});
+        let mut app = VideoApp::connect(setup.address, "s1");
+        app.play("v1", &web.url("/list.m3u8"), 0.0);
+        wait("the video", || position(&mut app).is_some_and(|p| p > 0.5));
+        web.files.lock().unwrap().clear();
+        web.requests.lock().unwrap().clear();
+        if !live {
+            app.control.request("POST", "/scrub?position=70.0");
+        }
+        let start = Instant::now();
+        wait_up_to(Duration::from_secs(40), "the end", || is_over(&mut app));
+        let after = start.elapsed();
+        let count = web.requests.lock().unwrap().len();
+        println!("live: {live}, told after {after:?}, {count} requests");
+        assert!(count < 50, "{count}");
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(web.requests.lock().unwrap().len(), count);
+    }
+}
+
 /// What cannot be played is told soon, and the mirror goes on meanwhile.
 #[test]
 fn bad_addresses() {

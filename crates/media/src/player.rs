@@ -311,11 +311,12 @@ impl Actor {
             }
             Command::Play(id, url, start) => self.play(id, &url, start),
             Command::Stop(id) => {
-                if self.preparing.as_ref().is_some_and(|v| v.id == id) {
+                // Also an older one, which was still on the screen while this one was loading.
+                if self.preparing.as_ref().is_some_and(|v| v.id <= id) {
                     self.preparing = None;
                     self.set_state(id, VideoState::Finished);
                 }
-                if self.video.as_ref().is_some_and(|v| v.id == id) {
+                if self.video.as_ref().is_some_and(|v| v.id <= id) {
                     self.video = None;
                     self.set_state(id, VideoState::Finished);
                 }
@@ -576,8 +577,12 @@ impl Actor {
             // It was only a test. Now for real, from the position that is wanted by now.
             let (id, url) = (video.id, video.url.clone());
             let start = video.seek.unwrap_or(0.0);
+            let playing = video.is_playing();
             drop(video);
             self.prepare(id, &url, start, Output::Screen);
+            if let Some(video) = &mut self.preparing {
+                video.set_playing(playing);
+            }
             return;
         }
         info!("the video starts");

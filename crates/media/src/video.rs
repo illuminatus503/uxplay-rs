@@ -213,6 +213,11 @@ impl Video {
         self.apply_state();
     }
 
+    /// Whether the client wants it to move.
+    pub fn is_playing(&self) -> bool {
+        self.playing
+    }
+
     pub fn set_playing(&mut self, playing: bool) {
         self.playing = playing;
         self.apply_state();

@@ -115,6 +115,10 @@ connection (usually the control connection of a mirroring session), or 8 s with 
 a video was asked for. The session tells the player how many connections there are, and `hold.rs`
 decides. A video whose client has left without stopping it ends after 1.5 s.
 
+`/scrub` and `/rate` can arrive before the playlists of a new video. They are for the new one: the
+session keeps the position and the pause until it gives the video to the player. The old video goes
+on until then, and stopping the new one also ends the old one.
+
 ## Clock
 
 Everything uses the monotonic clock, which is also set explicitly as the clock of all pipelines.

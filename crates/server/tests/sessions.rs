@@ -987,3 +987,53 @@ fn clients_are_counted() {
         "{after:?}"
     );
 }
+
+/// The client changes to another video, and wants another position before it has sent the
+/// playlists: that is for the new video, and the old one goes on untouched until then.
+#[test]
+fn a_seek_before_the_playlists() {
+    let setup = open(true);
+    let mut app = video_app(&setup, "S-1");
+    app.play("old", "https://example.invalid/1.mp4", 0.0);
+    played(&setup);
+    setup.notes.clear();
+    let touched = |n: &Note| matches!(n, Note::Seek(_) | Note::Rate(_) | Note::Stop(_));
+    app.play("new", MASTER, 0.0);
+    app.control.request("POST", "/rate?value=1.000000");
+    app.control.request("POST", "/scrub?position=20.000000");
+    assert!(app.playback_info().is_none());
+    app.serve_playlists(2);
+    assert_eq!(played(&setup).2, 20.0);
+    assert!(!setup.notes.has(touched));
+
+    // It can also be paused. And going back to an earlier position is remembered.
+    app.play("other", MASTER, 30.0);
+    app.control.request("POST", "/rate?value=0.000000");
+    setup.notes.clear();
+    app.serve_playlists(2);
+    assert_eq!(played(&setup).2, 30.0);
+    setup
+        .notes
+        .wait("pause", |n| (*n == Note::Rate(0.0)).then_some(()));
+    *setup.notes.state.lock().unwrap() = playing(12.0);
+    app.remove("other");
+    setup.notes.clear();
+    app.play("other", MASTER, 30.0);
+    assert_eq!(played(&setup).2, 12.0);
+}
+
+/// Late requests about a video that was stopped do nothing.
+#[test]
+fn requests_after_the_stop() {
+    let setup = open(true);
+    let mut app = video_app(&setup, "S-1");
+    app.play("main", "https://example.invalid/1.mp4", 0.0);
+    played(&setup);
+    app.control.request("POST", "/stop");
+    setup.notes.clear();
+    for target in ["/rate?value=1.0", "/scrub?position=5.0"] {
+        assert_eq!(app.control.request("POST", target).status, 200);
+    }
+    assert!(app.playback_info().is_none());
+    assert!(!setup.notes.has(|_| true));
+}

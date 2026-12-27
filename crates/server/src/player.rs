@@ -86,6 +86,7 @@ pub trait Player: Send + Sync {
 
     /// Loads a video. What is on the screen stays until the video is known to be playable.
     fn play(&self, id: Id, url: &str, start: f64);
+    /// Ends this video, and any older one that is still on the screen because this one was loading.
     fn stop(&self, id: Id);
     fn seek(&self, id: Id, position: f64);
     fn set_rate(&self, id: Id, rate: f64);

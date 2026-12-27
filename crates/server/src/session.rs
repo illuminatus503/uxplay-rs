@@ -144,9 +144,12 @@ struct Video {
     session_id: String,
     /// `None` if the player gets the video directly from its origin.
     playlists: Option<Playlists>,
+    /// Where it begins. The client may change this until the player has the video.
     start: f64,
+    /// Whether the client paused it before the player had it.
+    paused: bool,
     /// Where it was when it was interrupted.
-    resume: f64,
+    resume: Option<f64>,
     requests: u64,
     /// Whether the player has it.
     started: bool,
@@ -1067,16 +1070,30 @@ impl Session {
             ("POST", "/play") => self.play(id, request),
             ("POST", "/action") => self.action(id, request),
             ("POST", "/scrub") => {
+                let player = Arc::clone(&self.player);
                 if let (Some(video), Some(position)) =
-                    (self.current_video(), query(target, "position"))
+                    (self.current_video_mut(), query(target, "position"))
                 {
-                    self.player.seek(video.id, position.max(0.0));
+                    let position = position.max(0.0);
+                    if video.started {
+                        player.seek(video.id, position);
+                    } else {
+                        // Its playlists are not here yet.
+                        video.start = position;
+                    }
                 }
                 empty()
             }
             ("POST", "/rate") => {
-                if let (Some(video), Some(rate)) = (self.current_video(), query(target, "value")) {
-                    self.player.set_rate(video.id, rate);
+                let player = Arc::clone(&self.player);
+                if let (Some(video), Some(rate)) =
+                    (self.current_video_mut(), query(target, "value"))
+                {
+                    if video.started {
+                        player.set_rate(video.id, rate);
+                    } else {
+                        video.paused = rate <= 0.0;
+                    }
                 }
                 empty()
             }
@@ -1178,7 +1195,7 @@ impl Session {
         {
             video.id = player_id;
             video.session_id = session_id;
-            let start = video.resume.max(video.start);
+            let start = video.resume.unwrap_or(video.start);
             self.player.play(video.id, &video.location, start);
             self.current = Some(play.uuid);
             return empty();
@@ -1215,7 +1232,8 @@ impl Session {
             session_id,
             playlists,
             start: play.start,
-            resume: 0.0,
+            paused: false,
+            resume: None,
             requests: 0,
             started: false,
             failed: false,
@@ -1243,6 +1261,9 @@ impl Session {
             Next::Play if !video.started => {
                 video.started = true;
                 player.play(video.id, &video.location, video.start);
+                if video.paused {
+                    player.set_rate(video.id, 0.0);
+                }
             }
             Next::Play => {}
             Next::Fetch(uri) => {
@@ -1274,7 +1295,8 @@ impl Session {
             Action::Remove { uuid } => {
                 if let Some(video) = video.filter(|v| v.uuid == uuid) {
                     if let VideoState::Playing(state) = self.player.video_state(video.id) {
-                        video.resume = state.position;
+                        // 0 is also what the player says when it does not know.
+                        video.resume = Some(state.position).filter(|p| *p > 0.0);
                     }
                     self.player.stop(video.id);
                     self.current = None;

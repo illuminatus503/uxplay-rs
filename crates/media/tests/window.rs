@@ -165,8 +165,13 @@ fn stopped_with_the_control_connection() {
     let mut app = desk.video();
     let start = Instant::now();
     stop(&mut app);
+    // Late requests do not make it stay.
+    app.control.request("POST", "/rate?value=1.0");
+    app.control.request("POST", "/scrub?position=5.0");
     drop(app);
     desk.closes_after(start, 2400..3200);
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(desk.window().is_none());
 }
 
 #[test]
