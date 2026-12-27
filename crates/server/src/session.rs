@@ -35,7 +35,7 @@ const IDENTIFY_TIMEOUT: Duration = Duration::from_secs(60);
 /// While a video plays, the client may say nothing for much longer than while mirroring.
 const VIDEO_TIMEOUT: Duration = Duration::from_secs(75);
 /// Time for which a video goes on after the client closed all its connections.
-const ORPHAN_TIMEOUT: Duration = Duration::from_secs(10);
+const ORPHAN_TIMEOUT: Duration = Duration::from_millis(1500);
 /// After this silence, a new connection of the same client replaces its old one.
 const STALE: Duration = Duration::from_secs(5);
 /// Videos whose playlists are kept, to continue them after an advertisement.
@@ -176,6 +176,8 @@ pub struct Session {
     random_password: Option<RandomPassword>,
     remote_control: bool,
     last_client: Instant,
+    /// Number of connections that the player knows.
+    reported: usize,
 }
 
 fn status(code: u16, reason: &'static str) -> Response {
@@ -218,6 +220,7 @@ impl Session {
             random_password: None,
             remote_control: false,
             last_client: Instant::now(),
+            reported: 0,
         }
     }
 
@@ -260,6 +263,7 @@ impl Session {
             streams: None,
         };
         self.peers.insert(id, peer);
+        self.report_clients();
         Some(id)
     }
 
@@ -272,9 +276,20 @@ impl Session {
         if peer.kind != Kind::Local && peer.kind != Kind::New {
             self.last_client = Instant::now();
         }
+        // First its streams end.
         drop(peer);
+        self.report_clients();
         if !self.has_clients() && std::mem::take(&mut self.remote_control) {
             self.host.remote_control(None);
+        }
+    }
+
+    fn report_clients(&mut self) {
+        let peers = self.peers.values();
+        let count = peers.filter(|p| p.kind != Kind::Local).count();
+        if count != self.reported {
+            self.reported = count;
+            self.player.set_clients(count);
         }
     }
 
@@ -287,7 +302,7 @@ impl Session {
         self.peers.values().any(client)
     }
 
-    /// Ends what has been silent for too long. To be called about once per second.
+    /// Ends what has been silent for too long. To be called some times per second.
     pub fn tick(&mut self, now: Instant) {
         for peer in self.peers.values() {
             if peer.kind == Kind::New && now.duration_since(peer.since) > IDENTIFY_TIMEOUT {
@@ -415,7 +430,10 @@ impl Session {
         if let Some(peer) = self.peers.get_mut(&id) {
             peer.kind = kind;
         }
-        if kind != Kind::Local {
+        if kind == Kind::Local {
+            // It had been counted as a client.
+            self.report_clients();
+        } else {
             info!("new {kind:?} connection from {remote}");
         }
         Ok(kind)

@@ -1,6 +1,7 @@
 //! The black X11 window that stays between advertisements, videos and mirroring, so that the
 //! desktop does not show through.
 
+use crate::hold::{Hold, Use};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use tracing::{debug, warn};
@@ -12,11 +13,6 @@ use x11rb::protocol::xproto::{
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
-
-/// How long the window waits for another video after one ends.
-pub const AFTER_STOP: Duration = Duration::from_secs(8);
-/// How long it waits for a video that was asked for.
-pub const WHILE_LOADING: Duration = Duration::from_secs(25);
 
 x11rb::atom_manager! {
     Atoms: AtomsCookie {
@@ -35,15 +31,12 @@ struct Open {
     id: u32,
     atoms: Atoms,
     fullscreen: bool,
-    /// When to close it. `None` while it is in use.
-    deadline: Option<Instant>,
 }
 
 pub struct Window {
     title: String,
     fullscreen: bool,
-    /// Whether it waits forever for the next video.
-    keep: bool,
+    hold: Mutex<Hold>,
     open: Mutex<Option<Open>>,
 }
 
@@ -52,13 +45,17 @@ impl Window {
         Self {
             title: title.to_owned(),
             fullscreen,
-            keep,
+            hold: Mutex::new(Hold::new(keep)),
             open: Mutex::new(None),
         }
     }
 
     fn lock(&self) -> MutexGuard<'_, Option<Open>> {
         self.open.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn lock_hold(&self) -> MutexGuard<'_, Hold> {
+        self.hold.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The window for a sink, which is created if there is none. Called from streaming threads.
@@ -70,23 +67,17 @@ impl Window {
                 Err(error) => warn!("cannot create a window: {error}"),
             }
         }
-        let window = open.as_mut()?;
-        window.deadline = None;
-        Some(window.id)
+        open.as_ref().map(|window| window.id)
     }
 
     pub fn is_open(&self) -> bool {
         self.lock().is_some()
     }
 
-    /// Nothing is shown any more: the window turns black, and closes after a while. Doing this
-    /// again does not extend the time.
-    pub fn release(&self) {
-        if let Some(window) = self.lock().as_mut() {
-            if !self.keep {
-                let deadline = Instant::now() + AFTER_STOP;
-                window.deadline = Some(window.deadline.map_or(deadline, |old| old.min(deadline)));
-            }
+    /// Says what the window is for. It turns black if a picture ends.
+    pub fn set_use(&self, used: Use) {
+        let clear = self.lock_hold().set_use(used, Instant::now());
+        if clear && let Some(window) = self.lock().as_ref() {
             let clear = window.connection.clear_area(false, window.id, 0, 0, 0, 0);
             if clear.is_err() || window.connection.flush().is_err() {
                 debug!("the X server is gone");
@@ -94,13 +85,8 @@ impl Window {
         }
     }
 
-    /// A video was asked for: if the window is waiting, it waits longer.
-    pub fn expect_video(&self) {
-        if let Some(window) = self.lock().as_mut()
-            && window.deadline.is_some()
-        {
-            window.deadline = Some(Instant::now() + WHILE_LOADING);
-        }
+    pub fn set_clients(&self, clients: usize) {
+        self.lock_hold().set_clients(clients, Instant::now());
     }
 
     /// Closes the window. Nothing may be using it.
@@ -113,9 +99,7 @@ impl Window {
 
     /// Whether the time of a window that is not in use has passed.
     pub fn is_expired(&self) -> bool {
-        let open = self.lock();
-        let deadline = open.as_ref().and_then(|window| window.deadline);
-        deadline.is_some_and(|deadline| Instant::now() > deadline)
+        self.lock_hold().is_expired(Instant::now())
     }
 
     /// Whether the user asked to close the window, or the X server ended.
@@ -237,6 +221,5 @@ fn create(title: &str, fullscreen: bool) -> Result<Open, Box<dyn std::error::Err
         id,
         atoms,
         fullscreen,
-        deadline: None,
     })
 }

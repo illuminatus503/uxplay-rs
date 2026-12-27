@@ -105,10 +105,15 @@ by one. Frames that are only late are shown.
 | Idle or Mirror | HlsPlay | the video is prepared; the screen does not change |
 | preparing | it is playable | Hls; a mirror that was there stops |
 | preparing | error or time limit | video discarded, client told; the mirror goes on |
-| Hls | HlsStop, end, error | Idle; the hold window stays black for up to 8 s |
+| Hls | HlsStop, end, error | Idle; the hold window turns black and waits (see below) |
 | Hls | MirrorStart | Mirror; the video stops |
 | Mirror(a) | MirrorStart(b) | Mirror(b) |
 | Mirror(a) | MirrorStop(b) | ignored |
+
+The hold window closes when it has had nothing to show for 0.3 s without clients, 2.5 s with one
+connection (usually the control connection of a mirroring session), or 8 s with more; and 25 s after
+a video was asked for. The session tells the player how many connections there are, and `hold.rs`
+decides. A video whose client has left without stopping it ends after 1.5 s.
 
 ## Clock
 

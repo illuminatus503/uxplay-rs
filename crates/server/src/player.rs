@@ -92,6 +92,9 @@ pub trait Player: Send + Sync {
     /// State of a video, from a snapshot: it never waits for the pipeline.
     fn video_state(&self, id: Id) -> VideoState;
 
+    /// Number of open connections of clients, each time that it changes.
+    fn set_clients(&self, count: usize);
+
     fn metadata(&self, track: Track);
     /// JPEG or PNG image. `None` when the music ends.
     fn artwork(&self, image: Option<Vec<u8>>);

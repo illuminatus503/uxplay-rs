@@ -945,3 +945,45 @@ proptest! {
         session.close_all();
     }
 }
+
+/// The player knows how many connections there are, without its own, and a video ends soon if its
+/// client vanishes.
+#[test]
+fn clients_are_counted() {
+    let setup = open(true);
+    let count = |wanted: usize| {
+        let start = Instant::now();
+        loop {
+            let list = setup.notes.list.lock().unwrap();
+            let last = list.iter().rev().find_map(|n| match n {
+                Note::Clients(count) => Some(*count),
+                _ => None,
+            });
+            drop(list);
+            if last == Some(wanted) {
+                return;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "{last:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let control = Connection::rtsp(setup.address);
+    count(1);
+    let mut app = VideoApp::connect(setup.address, "S-1");
+    count(3);
+    app.play("v", "http://127.0.0.1/v.m3u8", 0.0);
+    let (id, ..) = played(&setup);
+    drop(app);
+    count(1);
+    drop(control);
+    count(0);
+    let start = Instant::now();
+    setup
+        .notes
+        .wait("stop", |n| (*n == Note::Stop(id)).then_some(()));
+    let after = start.elapsed();
+    assert!(
+        after > Duration::from_secs(1) && after < Duration::from_secs(3),
+        "{after:?}"
+    );
+}

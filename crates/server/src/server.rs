@@ -110,7 +110,7 @@ impl Drop for Server {
 fn accept_loop(listeners: &[TcpListener], session: &Arc<Mutex<Session>>, stop: &AtomicBool) {
     let mut last_tick = Instant::now();
     while !stop.load(Ordering::Relaxed) {
-        if last_tick.elapsed() >= Duration::from_secs(1) {
+        if last_tick.elapsed() >= Duration::from_millis(200) {
             last_tick = Instant::now();
             lock(session).tick(last_tick);
         }

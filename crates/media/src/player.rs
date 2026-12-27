@@ -5,6 +5,7 @@
 
 use crate::audio::Audio;
 use crate::cover::Cover;
+use crate::hold::Use;
 use crate::mirror::Mirror;
 use crate::options::gain;
 use crate::pipe::{Waker, describe};
@@ -55,6 +56,8 @@ pub enum Command {
     Stop(Id),
     Seek(Id, f64),
     Rate(Id, f64),
+    /// Open connections of clients.
+    Clients(usize),
     /// Title, and the whole description.
     Metadata(String, String),
     /// The image is in [`Shared::artwork`].
@@ -195,6 +198,9 @@ impl Player for GstPlayer {
             VideoState::Finished
         }
     }
+    fn set_clients(&self, count: usize) {
+        self.send(Command::Clients(count));
+    }
     fn metadata(&self, track: Track) {
         let artist = track.get("Artist").map(|a| format!("{a}: "));
         let title = track.get("Title").map(|t| format!("\"{t}\""));
@@ -243,6 +249,7 @@ impl Actor {
             self.waker.clear();
             self.poll_streams();
             self.poll_videos();
+            self.update_window();
             if window_open && self.last_window_check.elapsed() >= Duration::from_millis(150) {
                 self.last_window_check = Instant::now();
                 self.check_window();
@@ -270,7 +277,6 @@ impl Actor {
             Command::Close(id) => {
                 if self.mirror.as_ref().is_some_and(|m| m.id == id) {
                     self.mirror = None;
-                    self.release_window();
                 }
                 if self.audio.as_ref().is_some_and(|a| a.id == id) {
                     self.audio = None;
@@ -312,7 +318,6 @@ impl Actor {
                 if self.video.as_ref().is_some_and(|v| v.id == id) {
                     self.video = None;
                     self.set_state(id, VideoState::Finished);
-                    self.release_window();
                 }
             }
             Command::Seek(id, position) => {
@@ -323,6 +328,11 @@ impl Actor {
             Command::Rate(id, rate) => {
                 if let Some(video) = self.find_video(id) {
                     video.set_playing(rate > 0.0);
+                }
+            }
+            Command::Clients(count) => {
+                if let Some(window) = &self.window {
+                    window.set_clients(count);
                 }
             }
             Command::Metadata(title, description) => {
@@ -433,7 +443,6 @@ impl Actor {
         if let Some(reason) = mirror_failed {
             error!("the mirror failed: {reason}");
             self.mirror = None;
-            self.release_window();
             (self.on_event)(Event::MirrorFailed);
         }
         while let Some(message) = self.audio.as_ref().and_then(|a| a.pipe.next_message()) {
@@ -455,23 +464,19 @@ impl Actor {
             if let gst::MessageView::Error(error) = message.view() {
                 warn!("the cover cannot be shown: {}", describe(error));
                 self.cover = None;
-                self.release_window();
             }
         }
     }
 
     fn show_cover(&mut self) {
         let free = self.mirror.is_none() && self.video.is_none();
-        let had_cover = self.cover.take().is_some();
+        self.cover = None;
         let image = self.image.clone().filter(|_| {
             free && self.options.show_cover
                 && self.options.video_sink.is_some()
                 && self.audio.is_some()
         });
         let Some(image) = image else {
-            if had_cover {
-                self.release_window();
-            }
             return;
         };
         let (waker, window) = (self.waker.clone(), self.window.clone());
@@ -489,11 +494,9 @@ impl Actor {
         // Only one video at a time: the old one ends here, and the window stays.
         if let Some(old) = self.video.take() {
             self.set_state(old.id, VideoState::Finished);
-            self.release_window();
         }
-        if let Some(window) = &self.window {
-            window.expect_video();
-        }
+        // It must turn black before the next pipeline draws on it.
+        self.update_window();
         let output = match (&self.mirror, &self.window) {
             (None, _) => Output::Screen,
             (Some(_), Some(_)) => Output::ScreenLater,
@@ -517,7 +520,6 @@ impl Actor {
     fn video_failed(&mut self, id: Id, reason: &str) {
         error!("the video cannot be played: {reason}");
         self.set_state(id, VideoState::Finished);
-        self.release_window();
     }
 
     fn poll_videos(&mut self) {
@@ -547,7 +549,6 @@ impl Actor {
                     info!("end of the video");
                     self.video = None;
                     self.set_state(id, VideoState::Finished);
-                    self.release_window();
                 }
                 Some(Change::Failed(reason)) => {
                     self.video = None;
@@ -586,16 +587,15 @@ impl Actor {
 
     // ---- Window ----
 
-    /// To be called when something visible has ended.
-    fn release_window(&self) {
-        let visible = self.mirror.is_some() || self.video.is_some() || self.cover.is_some();
-        if let Some(window) = &self.window
-            && !visible
-        {
-            window.release();
-            if self.preparing.is_some() {
-                window.expect_video();
-            }
+    /// Tells the window what is there now. Called after every change, so none can be forgotten.
+    fn update_window(&self) {
+        if let Some(window) = &self.window {
+            let visible = self.mirror.is_some() || self.video.is_some() || self.cover.is_some();
+            window.set_use(match (visible, &self.preparing) {
+                (true, _) => Use::Visible,
+                (false, Some(_)) => Use::Loading,
+                (false, None) => Use::Nothing,
+            });
         }
     }
 

@@ -14,6 +14,7 @@ phone. **Nothing has been tried with a real iPhone, on a real screen or with a r
 | Sound: ALAC, AAC-ELD, synchronisation with the picture, no sound card | the same |
 | Videos: HLS from a web server and through the reversed connection, segments with broken continuity counters, pause, early seeks, addresses that cannot be played | the same |
 | Mirror → video → mirror with the commands in every order | the same (`ROUNDS=400` for longer) |
+| How long the X11 window stays: 0.3 s without clients, 2.5 s with one connection, 8 s with more, 25 s for a video that loads | unit tests in `crates/media/src/hold.rs`; the number of connections, and a client that vanishes, in `sessions.rs` |
 | Command line, startup file, languages, files for register, key, DACP and beacon | unit tests in `crates/app` |
 | Program: two receivers at once, end with SIGTERM | `crates/app/tests/program.rs` |
 
@@ -30,14 +31,17 @@ Tried by hand on Arch Linux:
   of 2 to 3 s; with 85 % of the needed speed, 31 s of video are seen in 38 s; 24 ends by SIGTERM, the
   slowest in 0.26 s.
 
+- The X11 window with `xvimagesink`, in a hidden Xwayland: `crates/media/tests/window.rs`. These 8
+  tests are ignored by `check.sh`, because they need an X server; the file says how to run them.
+  They measure when the window closes, that it stays between an advertisement and a video, that
+  closing it ends the session, mirror, video and mirror in one window, and that the picture of the
+  mirror survives a video that cannot be played.
+
 ## Done but not tested
 
-- The X11 window: black between videos, full screen, F11 and Alt+Return, closing it. There is no
-  virtual X server here, and the real screen was in use.
-- A video that is prepared behind a mirror in the same X11 window (`Output::ScreenLater`). The tests
-  use other sinks, which take the path through `Output::Nowhere`. Look first at whether the picture
-  of the mirror survives a video that cannot be played.
-- Real sinks: `xvimagesink`, `kmssink`, `alsasink`, `pipewiresink`, Wayland.
+- F11 and Alt+Return, and full screen and closing with a real window manager. The X server of the
+  tests has none: they send the message that a window manager sends.
+- Real sinks: `kmssink`, `alsasink`, `pipewiresink`, Wayland.
 - AAC-LC and PCM sound (no client is known to send them); H.265 pictures (`-h265`).
 - The cover of the music on the screen (`-ca`), `-vrtp`, `-artp`, `-f`, `-r`.
 - Everything on a Raspberry Pi.

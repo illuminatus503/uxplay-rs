@@ -26,7 +26,7 @@ impl Host for Anyone {}
 
 pub struct Setup {
     // The server ends before the player.
-    _server: Server,
+    server: Server,
     _player: Arc<GstPlayer>,
     pub address: SocketAddr,
     pub events: Arc<Mutex<Vec<Event>>>,
@@ -35,6 +35,13 @@ pub struct Setup {
 }
 
 impl Setup {
+    /// What the program does when the window is closed.
+    // Only the tests of the window use it.
+    #[allow(dead_code)]
+    pub fn close_clients(&self) {
+        self.server.close_clients();
+    }
+
     pub fn pictures(&self) -> Vec<Shown> {
         sink::shown(&self.picture)
     }
@@ -142,7 +149,7 @@ pub fn start(change: impl FnOnce(&mut Options)) -> Setup {
     let server = Server::start(config, &[local], port, as_player, Arc::new(Anyone)).unwrap();
     Setup {
         address: SocketAddr::new(local, server.port()),
-        _server: server,
+        server,
         _player: player,
         events,
         picture,

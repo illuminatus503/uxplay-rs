@@ -29,6 +29,7 @@ pub enum Note {
     Volume(f64),
     Play(Id, String, f64),
     Stop(Id),
+    Clients(usize),
     Seek(f64),
     Rate(f64),
     Metadata(String),
@@ -139,6 +140,9 @@ impl Player for Recorder {
     }
     fn video_state(&self, _: Id) -> VideoState {
         *self.0.state.lock().unwrap()
+    }
+    fn set_clients(&self, count: usize) {
+        self.0.add(Note::Clients(count));
     }
     fn metadata(&self, track: Track) {
         self.0.add(Note::Metadata(track.to_string()));
