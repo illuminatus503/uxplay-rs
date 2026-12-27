@@ -1,0 +1,19 @@
+[package]
+name = "uxplay-server"
+description = "AirPlay server: control connections, mirror, audio and timing streams"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+uxplay-protocol.workspace = true
+libc.workspace = true
+plist.workspace = true
+socket2.workspace = true
+thiserror.workspace = true
+tracing.workspace = true

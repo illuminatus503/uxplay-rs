@@ -1,0 +1,33 @@
+[package]
+name = "uxplay-protocol"
+description = "AirPlay protocol logic, without sockets, threads or media"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+uxplay-playfair.workspace = true
+aes.workspace = true
+aes-gcm.workspace = true
+base64.workspace = true
+cbc.workspace = true
+crypto-bigint = { workspace = true, features = ["alloc"] }
+ctr.workspace = true
+ed25519-dalek.workspace = true
+getrandom.workspace = true
+md-5.workspace = true
+plist.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+x25519-dalek.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

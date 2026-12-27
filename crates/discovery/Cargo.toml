@@ -1,0 +1,17 @@
+[package]
+name = "uxplay-discovery"
+description = "DNS-SD registration of the AirPlay services"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mdns-sd.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+zbus.workspace = true
