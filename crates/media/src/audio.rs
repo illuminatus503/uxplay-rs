@@ -1,6 +1,6 @@
 //! The sound of a mirrored screen, and music.
 
-use crate::margin::{Decision, Margin};
+use crate::margin::{self, Decision, Margin};
 use crate::mirror::live_source;
 use crate::pipe::{Pipe, Waker};
 use crate::stretch::Stretch;
@@ -209,8 +209,14 @@ impl Audio {
         let source = live_source(&pipe, &caps)?;
         let timing = if with_margin {
             install_stretch(&pipe)?;
+            // AAC-ELD is chosen for a short delay, also without a screen.
+            let limits = if format.with_screen || codec == Codec::AacEld {
+                margin::SCREEN
+            } else {
+                margin::MUSIC
+            };
             Timing::Arrival(Box::new(Arrival {
-                margin: Margin::new(format.with_screen),
+                margin: Margin::new(limits),
                 pipeline: pipe.pipeline.clone(),
                 latency: USUAL_LATENCY,
                 ask_in: 0,

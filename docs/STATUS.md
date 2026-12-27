@@ -36,16 +36,20 @@ Tried by hand on Arch Linux:
 - `tools/`: 215 malformed requests without a crash; a download that stops for 12 s gives a pause
   of 2 to 3 s; with 85 % of the needed speed, 31 s of video are seen in 38 s; 24 ends by SIGTERM, the
   slowest in 0.26 s.
-- The sound of a mirror with `-vsync no`, recorded from a PulseAudio sink that nobody hears
-  (`tools/son.py`), in 15 s:
+- Sound with `-vsync no`, recorded from a PulseAudio sink that nobody hears (`tools/son.py`). One
+  stall of the network at second 8 of 12, three times each; "before" is the version whose margin
+  was always short in a good network:
 
-  | The network stops for | UxPlay-like output, without the margin | Now | Heard after its arrival |
-  |---|---|---|---|
-  | never | no break | no break | 0.23 s |
-  | 200 ms, each second | no break | no break | 0.23 to 0.26 s |
-  | 300 ms, each second | 2 breaks | 1 break | 0.36 s |
-  | 500 ms, each 2 s | 3 breaks | 1 break | 0.56 s |
-  | 800 ms, each 5 s | 2 breaks, and 0.8 s late for ever | 2 breaks | 0.6 s, the maximum |
+  | The network stops for | Mirror, before | Mirror, now | Music, before | Music, now |
+  |---|---|---|---|---|
+  | 0 or 200 ms | no break | no break | no break | no break |
+  | 300 ms | 0.13 s of silence | no break | no break | no break |
+  | 500 ms | 0.33 s | 0.19 s | 0.15 s | no break |
+  | 900 ms | 0.69 s | 0.56 s | 0.53 s | no break (once, 6 ms at the start) |
+  | Heard after its arrival | 0.24 s | 0.37 s | 0.36 s | 1.14 s |
+
+  In a mirror, 0.37 s goes down to 0.23 s after 2.5 to 3 minutes without stalls; that descent is
+  only tested in `margin.rs`, with simulated time.
 
 - The X11 window with `xvimagesink`, in a hidden Xwayland: `crates/media/tests/window.rs`. These 8
   tests are ignored by `check.sh`, because they need an X server; the file says how to run them.
@@ -82,8 +86,11 @@ Tried by hand on Arch Linux:
 - Late pictures are shown, not dropped. If the decoder is more than 300 pictures behind, it
   continues at the next key frame.
 - All AAC-ELD packets go to the decoder; UxPlay drops those with an unusual first byte.
-- With `-vsync no`, sound that arrives late moves the rest at most to 0.6 s after its arrival, and
-  this goes back to 0.23 s when the network is good again. In UxPlay it only grows.
+- With `-vsync no`, the sound of a mirror is heard 0.36 s after its arrival at first, 0.23 s after
+  some minutes of good network, and at most 0.6 s after a stall. In UxPlay it only grows.
+- Music without a mirror is heard 1 s after its arrival (at most 2 s), because there is no picture
+  to follow. A pause and a seek discard what is waiting, and the volume is applied after the wait,
+  so neither should be slower for it; the delay of the volume has not been measured.
 - Known problem: with `MALLOC_PERTURB_=165`, stopping a video right after a movement crashes in about
   one of ten cases, inside `iHD_drv_video.so` (`vaEndPicture`). Without it, never in 35 tries.
   Holding the input of the decoder before stopping does not help.

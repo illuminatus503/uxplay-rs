@@ -127,9 +127,10 @@ arrives. The client's times are converted to the local clock once per session (t
 fixes the offset, as in the C version), so audio and video share one offset.
 
 With `-vsync no` the picture is shown at once, and the sound some time after it arrives: the margin
-(`margin.rs`). It begins at 0.23 s. If a packet comes too late, there is a break, and the margin
-grows to what was needed plus 55 ms, at most 0.6 s. When the worst moment is more than 30 to 40 s
-old, the margin goes back by playing 0.5 % faster. Lost packets are waited for until 60 ms before
+(`margin.rs`). It begins at 0.36 s with a mirror, and at 1 s in music alone, which has no picture to
+follow. If a packet comes too late, there is a break, and the margin grows to what was needed plus
+55 ms, at most 0.6 s (2 s in music). When the worst moment is 2.5 to 3 minutes old, the margin of a
+mirror goes down, to 0.23 s at least, by playing 0.5 % faster; that of music stays at 1 s or more. Lost packets are waited for until 60 ms before
 their moment. Each packet gets a time for the pipeline, and after the decoder `stretch.rs` makes the
 samples follow these times: a few more or less in each piece, an echo in holes of up to 24 ms, and
 silence in longer ones. The sound is then behind the picture by the margin, minus what the screen

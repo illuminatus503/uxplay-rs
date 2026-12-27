@@ -1,7 +1,8 @@
 # son.py BINARY PORT SECONDS STALL_MS LOSS EVERY [options]: records what the speaker would play, and
-# counts the breaks. In the folder: tone.eld and stalls (target/release/examples/stalls).
+# counts the breaks. In the folder: tone.eld and stalls (target/release/examples/stalls). For music:
+# SOUND=tone.alac, packets of 352 samples that are not compressed, each after its length in 2 bytes.
 import sys, subprocess, time, os, array, threading
-B, P, N, H, L, E = sys.argv[1:7]; X = sys.argv[7:]
+B, P, N, H, L, E = sys.argv[1:7]; X = sys.argv[7:]; SOUND = os.environ.get('SOUND', 'tone.eld')
 S = 'prueba_son_' + P
 module = subprocess.run(['pactl', 'load-module', 'module-null-sink', 'sink_name=' + S, 'rate=48000'], capture_output=True, text=True).stdout.strip()
 r = p = None; parts = []
@@ -13,7 +14,7 @@ try:
     time.sleep(2.5)
     r = subprocess.Popen(['parec', '-d', S + '.monitor', '--format=s16le', '--rate=48000', '--channels=1', '--latency-msec=10'], stdout=subprocess.PIPE)
     t = threading.Thread(target=read); t.start(); time.sleep(.5)
-    q = subprocess.Popen(['./stalls', '127.0.0.1:%d' % (int(P) + 1), 'tone.eld', N, H, L, E], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    q = subprocess.Popen(['./stalls', '127.0.0.1:%d' % (int(P) + 1), SOUND, N, H, L, E], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     first, last = ((q.stdout.readline(), time.clock_gettime(time.CLOCK_MONOTONIC))[1] for _ in range(2))
     said = q.communicate()[1]; time.sleep(.3)
 finally:

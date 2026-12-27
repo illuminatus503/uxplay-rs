@@ -1,5 +1,5 @@
-//! Sends the sound of a mirrored screen through a bad network, to a running receiver:
-//! `stalls ADDRESS:PORT SOUND.eld SECONDS STALL_MS LOSS [EVERY]`. From second 3 on, the network
+//! Sends the sound of a mirrored screen, or music, through a bad network, to a running receiver:
+//! `stalls ADDRESS:PORT SOUND.eld|SOUND.alac SECONDS STALL_MS LOSS [EVERY]`. From second 3 on, the network
 //! stops for `STALL_MS` every `EVERY` seconds (1), and then everything arrives at once. One packet
 //! of each `LOSS` is lost (0: none), and is sent again if the receiver asks for it.
 //!
@@ -7,8 +7,6 @@
 
 use std::time::{Duration, Instant};
 use uxplay_testclient::{Pairing, Phone, uptime};
-
-const SECONDS_PER_PACKET: f64 = 480.0 / 44100.0;
 
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -18,6 +16,9 @@ fn main() {
     let numbers: Vec<f64> = numbers.iter().map(|n| n.parse().unwrap()).collect();
     let (seconds, stall, loss) = (numbers[0], numbers[1] / 1000.0, numbers[2] as usize);
     let every = numbers.get(3).copied().unwrap_or(1.0);
+    let is_music = sound.ends_with(".alac");
+    let samples: u32 = if is_music { 352 } else { 480 };
+    let seconds_per_packet = f64::from(samples) / 44100.0;
     let sound = std::fs::read(sound).unwrap();
     let mut packets: Vec<&[u8]> = Vec::new();
     let mut rest = sound.as_slice();
@@ -28,8 +29,8 @@ fn main() {
     }
 
     let mut phone = Phone::connect(address.parse().unwrap(), Pairing::Legacy, true);
-    let _screen = phone.start_mirror();
-    let speaker = phone.start_audio(8);
+    let _screen = (!is_music).then(|| phone.start_mirror());
+    let speaker = phone.start_audio(if is_music { 2 } else { 8 });
     speaker.control.set_nonblocking(true).unwrap();
     let start = Instant::now();
     let first = uptime();
@@ -42,8 +43,8 @@ fn main() {
         if time >= seconds && !stalled {
             break;
         }
-        while !stalled && time >= sent as f64 * SECONDS_PER_PACKET {
-            let rtp = sent as u32 * 480;
+        while !stalled && time >= sent as f64 * seconds_per_packet {
+            let rtp = sent as u32 * samples;
             if sent % 90 == 0 {
                 speaker.sync(rtp, first + (f64::from(rtp) / 44100.0 * 1e9) as u64);
             }
@@ -62,7 +63,7 @@ fn main() {
             let wait = *at > time;
             if !wait {
                 let packet = packets[*seq % packets.len()];
-                speaker.resend(*seq as u16, *seq as u32 * 480, packet);
+                speaker.resend(*seq as u16, *seq as u32 * samples, packet);
             }
             wait
         });

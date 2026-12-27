@@ -12,7 +12,7 @@ a folder with: a link `uxplay-NAME` to each binary, these scripts, and `hls/` wi
 | `vent.py ./uxplay-NAME` | How long the window stays, with `xvimagesink` on the X server `:9`: 2.5 s after a stop with the control connection open, 0.5 s without clients, 1.6 s if the client vanishes |
 | `cerrar.py ./uxplay-NAME` | Closes that window six times during a video: all connections must end, and the program must go on. It needs `vent.py` |
 | `cambio.py NAME PORT` | As YouTube on an iPhone: another video, with a seek to 20 s before its playlists are here (some 25 s must be reached), and then a web server that only answers 404. It needs `red.py`, and in `hls/` 60 s in pieces of 6 s with the same list as `m.m3u8` and `l.m3u8` |
-| `son.py ./BINARY PORT SECONDS STALL_MS LOSS EVERY` | Sound through a bad network: breaks, clicks and delay of what a speaker would play. It makes its own PulseAudio sink, and needs `stalls` (an example of `testclient`) and `crates/media/tests/data/tone.eld` |
+| `son.py ./BINARY PORT SECONDS STALL_MS LOSS EVERY` | Sound through a bad network: breaks, clicks and delay of what a speaker would play. It makes its own PulseAudio sink, and needs `stalls` (an example of `testclient`) and `crates/media/tests/data/tone.eld`. With `SOUND=tone.alac` it is music: see the script |
 | `carga.py ./BINARY PORT MBIT RTT_MS [START]` | How long a video needs to move after `/play` and after each seek, through a network with that speed and latency, and which qualities were loaded. `hls/` needs 90 s in several qualities: see below |
 | `term.py` | SIGTERM at any moment, also just after `/play` |
 
