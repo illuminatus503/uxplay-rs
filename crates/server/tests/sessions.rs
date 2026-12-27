@@ -1043,3 +1043,101 @@ fn requests_after_the_stop() {
     assert!(app.playback_info().is_none());
     assert!(!setup.notes.has(|_| true));
 }
+
+/// Whether the connection is closed between 3 and 6 seconds from now.
+fn closes_after_the_video(control: &mut Connection) {
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(control.request("POST", "/feedback").status, 200);
+    let start = Instant::now();
+    while !control.is_closed_now() {
+        assert!(start.elapsed() < Duration::from_secs(3), "still open");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn stays_open(control: &mut Connection) {
+    for _ in 0..6 {
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(control.request("POST", "/feedback").status, 200);
+    }
+}
+
+/// An iPhone that stops a video stays connected, and opens a stream of sound 2 s later.
+#[test]
+fn sound_that_is_left_after_a_video() {
+    let setup = open(true);
+    let mut phone = Phone::connect(setup.address, Pairing::None, false);
+    let mut app = video_app(&setup, "S-1");
+    app.play("v", "https://example.invalid/1.mp4", 0.0);
+    played(&setup);
+    app.control.request("POST", "/stop");
+    drop(app);
+    let _speaker = phone.start_audio(2);
+    closes_after_the_video(&mut phone.control);
+    // Only once: then there can be music.
+    let mut phone = Phone::with_control(setup.address, retry(|| Connection::rtsp(setup.address)));
+    assert_eq!(phone.setup(None, false).status, 200);
+    let _speaker = phone.start_audio(2);
+    stays_open(&mut phone.control);
+}
+
+/// The same if the app disappears without stopping its video, or removes it from its list.
+#[test]
+fn sound_that_is_left_after_an_app() {
+    let setup = open(true);
+    let mut phone = Phone::connect(setup.address, Pairing::None, false);
+    let mut app = video_app(&setup, "S-1");
+    app.play("v", "https://example.invalid/1.mp4", 0.0);
+    let (id, ..) = played(&setup);
+    let _speaker = phone.start_audio(2);
+    drop(app);
+    closes_after_the_video(&mut phone.control);
+    assert!(setup.notes.has(|n| *n == Note::Stop(id)));
+}
+
+#[test]
+fn an_advertisement_is_not_the_end() {
+    let setup = open(true);
+    let mut phone = Phone::connect(setup.address, Pairing::None, false);
+    let mut app = video_app(&setup, "S-1");
+    app.play("ad", "https://example.invalid/ad.mp4", 0.0);
+    played(&setup);
+    app.control.request("POST", "/stop");
+    drop(app);
+    std::thread::sleep(Duration::from_secs(2));
+    let mut app = video_app(&setup, "S-2");
+    // Its playlists do not arrive for some time.
+    app.play("v", MASTER, 0.0);
+    stays_open(&mut phone.control);
+}
+
+#[test]
+fn music_without_a_video_stays() {
+    let setup = open(true);
+    let mut phone = Phone::connect(setup.address, Pairing::None, false);
+    // It looked for a video receiver, but did not send any.
+    let mut app = video_app(&setup, "S-1");
+    app.control.request("POST", "/stop");
+    drop(app);
+    let speaker = phone.start_audio(2);
+    stays_open(&mut phone.control);
+    drop(speaker);
+}
+
+/// The mirror stays, before and after a video from the same phone.
+#[test]
+fn a_mirror_stays_after_a_video() {
+    let setup = open(true);
+    let mut phone = Phone::connect(setup.address, Pairing::None, true);
+    let screen = phone.start_mirror();
+    let mut app = video_app(&setup, "S-1");
+    app.play("v", "https://example.invalid/1.mp4", 0.0);
+    played(&setup);
+    // The picture has ended, and the phone has not started it again yet.
+    phone.teardown(&[110]);
+    drop(screen);
+    app.control.request("POST", "/stop");
+    drop(app);
+    let _speaker = phone.start_audio(8);
+    stays_open(&mut phone.control);
+}

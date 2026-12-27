@@ -12,7 +12,7 @@ use base64::prelude::BASE64_STANDARD;
 use plist::Value;
 use std::collections::BTreeMap;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
@@ -27,6 +27,10 @@ use uxplay_protocol::plists::{self, dictionary, parse_dictionary};
 use uxplay_protocol::service::Receiver;
 use uxplay_protocol::{SOURCE_VERSION, audio, digest, dmap, mirror};
 
+/// After a video that the client ended, an iPhone often stays connected and opens a stream of
+/// sound, so that everything it does is heard here. If no other video, and no mirroring, has
+/// begun after this time, its connection is closed.
+const LEFTOVER_TIMEOUT: Duration = Duration::from_secs(4);
 /// Connections that clients may have open, as in an Apple TV.
 const MAX_CLIENT_CONNECTIONS: usize = 12;
 /// Connections that our own player may have open.
@@ -149,6 +153,8 @@ struct Video {
     uuid: String,
     location: String,
     session_id: String,
+    /// Of the client.
+    address: IpAddr,
     /// `None` if the player gets the video directly from its origin.
     playlists: Option<Playlists>,
     /// Where it begins. The client may change this until the player has the video.
@@ -186,6 +192,10 @@ pub struct Session {
     random_password: Option<RandomPassword>,
     remote_control: bool,
     last_client: Instant,
+    /// When a client ended its video, and its address, until another video begins.
+    ended: Option<(Instant, IpAddr)>,
+    /// Since when the session of the current video has no connections.
+    abandoned: Option<Instant>,
     /// Number of connections that the player knows.
     reported: usize,
 }
@@ -231,6 +241,8 @@ impl Session {
             random_password: None,
             remote_control: false,
             last_client: Instant::now(),
+            ended: None,
+            abandoned: None,
             reported: 0,
         }
     }
@@ -315,6 +327,7 @@ impl Session {
 
     /// Ends what has been silent for too long. To be called some times per second.
     pub fn tick(&mut self, now: Instant) {
+        self.close_leftover(now);
         for peer in self.peers.values() {
             if peer.kind == Kind::New && now.duration_since(peer.since) > IDENTIFY_TIMEOUT {
                 peer.link.close();
@@ -344,6 +357,49 @@ impl Session {
         }
     }
 
+    /// See [`LEFTOVER_TIMEOUT`].
+    fn close_leftover(&mut self, now: Instant) {
+        // An app that is closed may leave its video without stopping it.
+        if let Some(video) = self.current_video() {
+            let mut sessions = self.peers.values().filter_map(|p| p.session_id.as_ref());
+            if sessions.any(|session| *session == video.session_id) {
+                self.abandoned = None;
+            } else {
+                let since = self.abandoned.unwrap_or(now);
+                let address = video.address;
+                self.abandoned = Some(since);
+                if now.saturating_duration_since(since) >= LEFTOVER_TIMEOUT {
+                    info!("the client left its video: it ends");
+                    self.forget_videos();
+                    self.ended = Some((since, address));
+                }
+            }
+        } else {
+            self.abandoned = None;
+        }
+        let Some((_, address)) = self
+            .ended
+            .filter(|(at, _)| now.saturating_duration_since(*at) >= LEFTOVER_TIMEOUT)
+        else {
+            return;
+        };
+        self.ended = None;
+        for (id, peer) in &mut self.peers {
+            let mirrors =
+                peer.mirroring || peer.streams.as_ref().is_some_and(|s| s.mirror.is_some());
+            if peer.kind != Kind::Raop || mirrors {
+                continue;
+            }
+            if peer.remote.ip() == address {
+                info!("{id} closed: its client ended the video, and nothing else has begun");
+                peer.streams = None;
+                peer.link.close();
+            } else {
+                debug!("{id} stays: it is from another address than the video that ended");
+            }
+        }
+    }
+
     /// Closes the connections of clients, except one, and ends everything that they started.
     fn close_clients(&mut self, except: Option<ConnId>) {
         for (id, peer) in &mut self.peers {
@@ -352,6 +408,7 @@ impl Session {
                 peer.link.close();
             }
         }
+        self.ended = None;
         self.forget_videos();
     }
 
@@ -985,6 +1042,8 @@ impl Session {
                 .current_video()
                 .is_some_and(|v| matches!(self.player.video_state(v.id), VideoState::Playing(_)));
             if playing && !was_mirroring {
+                let address = self.current_video().map(|video| video.address);
+                self.ended = address.map(|address| (Instant::now(), address));
                 self.forget_videos();
             }
         } else if let Some(streams) = &mut peer.streams {
@@ -1133,6 +1192,7 @@ impl Session {
                         return empty();
                     }
                     self.player.stop(video.id);
+                    self.ended = Some((Instant::now(), video.address));
                 }
                 self.current = None;
                 empty()
@@ -1205,8 +1265,10 @@ impl Session {
 
     fn play(&mut self, id: ConnId, request: &Request) -> Response {
         let refused = || Response::bad_request().disconnect();
-        let session_id = self.peers.get(&id).and_then(|p| p.session_id.clone());
-        let Some(session_id) = session_id else {
+        let peer = self.peers.get(&id);
+        let Some((session_id, address)) =
+            peer.and_then(|p| Some((p.session_id.clone()?, p.remote.ip())))
+        else {
             return refused();
         };
         let play = Play::parse(&request.body).filter(|_| request.has_binary_plist());
@@ -1224,6 +1286,7 @@ impl Session {
             play.start
         );
         let player_id = Id(self.new_id());
+        self.ended = None;
 
         // A video that an advertisement interrupted: its playlists are here.
         if let Some(video) = self
@@ -1233,6 +1296,7 @@ impl Session {
         {
             video.id = player_id;
             video.session_id = session_id;
+            video.address = address;
             let start = video.resume.unwrap_or(video.start);
             self.player.play(video.id, &video.location, start);
             self.current = Some(play.uuid);
@@ -1268,6 +1332,7 @@ impl Session {
             uuid: play.uuid.clone(),
             location,
             session_id,
+            address,
             playlists,
             start: play.start,
             paused: false,
@@ -1337,6 +1402,7 @@ impl Session {
                         video.resume = Some(state.position).filter(|p| *p > 0.0);
                     }
                     self.player.stop(video.id);
+                    self.ended = Some((Instant::now(), video.address));
                     self.current = None;
                 } else {
                     debug!("the video to remove is not the current one");
