@@ -60,11 +60,12 @@ YouTube and other videos
   -rpi MODEL       limits for a Raspberry Pi: 3, 30, 4, 40, 5, 50 (0 at the end: cooled)
   -lang, -slang LIST   preferred languages for sound and subtitles, like \"es:en\"
 Other
+  -ble [FILE]      write the file for uxplay-beacon.py (default: ~/.uxplay.ble)
   -rc FILE         startup file (default: $UXPLAYRC, ~/.uxplayrc, ~/.config/uxplayrc)
   -d [1]           debug messages (1: fewer)
   -v, -h           version, this help
 
-Not supported: -mp4 -vdmp -admp -ble -FPSdata -p2p
+Not supported: -mp4 -vdmp -admp -FPSdata -p2p
 ";
 
 /// Everything that can be configured.
@@ -97,6 +98,7 @@ pub struct Settings {
     /// In the client's units.
     pub volume: f64,
     pub dacp: Option<Location>,
+    pub ble: Option<Location>,
     pub hls: bool,
     pub limits: Option<Limits>,
     pub languages: Vec<String>,
@@ -182,6 +184,7 @@ impl Default for Settings {
             audio_latency: Duration::from_millis(250),
             volume: 0.0,
             dacp: None,
+            ble: None,
             hls: false,
             limits: None,
             languages: Vec::new(),
@@ -419,6 +422,12 @@ impl Settings {
             },
             "-md" => media.metadata_file = Some(args.required(option)?.into()),
             "-dacp" => self.dacp = Some(args.location()),
+            "-ble" => {
+                self.ble = Some(args.location());
+                if self.ble == Some(Location::File("off".into())) {
+                    self.ble = None;
+                }
+            }
             "-hls" => {
                 self.hls = true;
                 media.playbin = match args.optional() {
@@ -452,7 +461,7 @@ impl Settings {
                     Some(other) => return Err(invalid(other, "1 or nothing")),
                 };
             }
-            "-mp4" | "-vdmp" | "-admp" | "-ble" | "-FPSdata" | "-p2p" => {
+            "-mp4" | "-vdmp" | "-admp" | "-FPSdata" | "-p2p" => {
                 return Err(format!(
                     "option {option} of UxPlay is not available in this version"
                 ));
@@ -533,7 +542,8 @@ impl Settings {
             match sink.split_whitespace().next() {
                 Some("waylandsink" | "vaapisink") => *sink += " fullscreen=true",
                 Some("kmssink") => *sink += " force-modesetting=true",
-                _ => {}
+                Some("ximagesink" | "xvimagesink") | None => {}
+                Some(other) => tracing::warn!("-fs has no effect on {other}"),
             }
         }
         media
@@ -719,7 +729,6 @@ mod tests {
     fn errors() {
         let bad: &[&[&str]] = &[
             &["-mp4"],
-            &["-ble", "x"],
             &["-FPSdata"],
             &["-vdmp"],
             &["-unknown"],

@@ -263,6 +263,8 @@ pub struct Web {
     pub address: SocketAddr,
     pub files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
     pub requests: Arc<Mutex<Vec<String>>>,
+    /// Files that stop in the middle, once, for some time.
+    pub breaks: Arc<Mutex<HashMap<String, Duration>>>,
 }
 
 impl Web {
@@ -272,11 +274,14 @@ impl Web {
             address: listener.local_addr().unwrap(),
             files: Arc::new(Mutex::new(files)),
             requests: Arc::default(),
+            breaks: Arc::default(),
         };
         let (files, requests) = (web.files.clone(), web.requests.clone());
+        let breaks = web.breaks.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let (files, requests) = (files.clone(), requests.clone());
+                let breaks = breaks.clone();
                 std::thread::spawn(move || {
                     let mut stream = stream.unwrap();
                     let mut data = Vec::new();
@@ -306,7 +311,11 @@ impl Web {
                         body.len()
                     );
                     let _ = stream.write_all(head.as_bytes());
-                    let _ = stream.write_all(&body);
+                    let (start, end) = body.split_at(body.len() / 2);
+                    let _ = stream.write_all(start);
+                    let pause = breaks.lock().unwrap().remove(&path);
+                    std::thread::sleep(pause.unwrap_or_default());
+                    let _ = stream.write_all(end);
                 });
             }
         });

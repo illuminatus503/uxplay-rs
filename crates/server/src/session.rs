@@ -182,6 +182,12 @@ fn status(code: u16, reason: &'static str) -> Response {
     Response::new(code, reason)
 }
 
+/// Clients go on if a request that we do not know seems to work, so UxPlay does the same.
+fn unknown(request: &Request) -> Response {
+    info!("unknown request: {} {}", request.method, request.target);
+    Response::ok()
+}
+
 fn binary(dict: plist::Dictionary) -> Response {
     Response::ok().body(BINARY_TYPE, plists::to_binary(dict))
 }
@@ -472,7 +478,7 @@ impl Session {
                 "/pair-verify" => self.pair_verify(id, request),
                 "/pair-pin-start" => self.pin_start(),
                 "/pair-setup-pin" => self.pin_setup(id, request),
-                _ => status(501, "Not Implemented"),
+                _ => unknown(request),
             },
             "OPTIONS" => Response::ok().header("Public", PUBLIC),
             "SETUP" => self.setup(id, request),
@@ -492,6 +498,7 @@ impl Session {
             "TEARDOWN" => self.teardown(id, request),
             "GET_PARAMETER" => self.get_parameter(request),
             "SET_PARAMETER" => self.set_parameter(id, request),
+            "GET" => unknown(request),
             _ => status(501, "Not Implemented"),
         }
     }
@@ -1080,7 +1087,7 @@ impl Session {
                 }
             }
             ("POST", "/fp-setup2") => status(421, "Misdirected Request"),
-            _ => status(501, "Not Implemented"),
+            _ => unknown(request),
         }
     }
 

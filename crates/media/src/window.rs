@@ -170,6 +170,8 @@ fn create(title: &str, fullscreen: bool) -> Result<Open, Box<dyn std::error::Err
         .ok_or("the X server has no screen")?;
     let root = screen.root;
     let id = connection.generate_id()?;
+    // Covering everything is for the full screen.
+    let part = |side: u16| if fullscreen { side } else { side / 3 * 2 };
     let settings = CreateWindowAux::new()
         .background_pixel(screen.black_pixel)
         .border_pixel(screen.black_pixel)
@@ -180,8 +182,8 @@ fn create(title: &str, fullscreen: bool) -> Result<Open, Box<dyn std::error::Err
         root,
         0,
         0,
-        screen.width_in_pixels,
-        screen.height_in_pixels,
+        part(screen.width_in_pixels),
+        part(screen.height_in_pixels),
         0,
         WindowClass::INPUT_OUTPUT,
         screen.root_visual,

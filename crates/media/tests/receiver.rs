@@ -402,3 +402,65 @@ fn stop_at_any_moment() {
         assert!(start.elapsed() < Duration::from_secs(5), "step {step}");
     }
 }
+
+/// Damaged pictures and sounds do not end the mirror: the next good ones are shown and heard.
+#[test]
+fn damaged_data() {
+    let setup = start(|_| {});
+    let (mut phone, mut screen) = mirror(&setup);
+    let film = film(320, 180, 60, 10);
+    send(&mut screen, &film, 0..10);
+    setup.wait_for(true);
+    let mut seed = 1_u32;
+    let mut noise = |len: usize| -> Vec<u8> {
+        let mut byte = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 24) as u8
+        };
+        (0..len).map(|_| byte()).collect()
+    };
+    for round in 0..200 {
+        let mut unit = noise(20 + round * 7);
+        // Key frames, others, information and parameters.
+        unit[0] = [0x65, 0x41, 0x06, 0x67, 0x68][round % 5];
+        screen.frame(&[&unit], uptime());
+    }
+    let speaker = phone.start_audio(8);
+    speaker.sync(0, uptime() + 100_000_000);
+    for n in 0..100 {
+        speaker.packet(n, u32::from(n) * 480, &noise(10 + usize::from(n) * 3));
+    }
+    setup.clear();
+    screen.parameters(&film.sps, &film.pps, uptime());
+    for frame in 10..60 {
+        screen.frame(&film.units(frame), uptime());
+        std::thread::sleep(Duration::from_millis(16));
+    }
+    wait("good pictures", || {
+        let good = setup.pictures().into_iter();
+        good.filter(|p| p.size == (320, 180) && p.level > 200)
+            .count()
+            > 30
+    });
+    assert!(!setup.events.lock().unwrap().contains(&Event::MirrorFailed));
+}
+
+/// The network stops for some seconds: the video waits, goes on, and loses nothing.
+#[test]
+fn interrupted_download() {
+    let web = web_film(4);
+    let pause = Duration::from_secs(6);
+    web.breaks.lock().unwrap().insert("/s1.ts".into(), pause);
+    let setup = start(|_| {});
+    let mut app = VideoApp::connect(setup.address, "s1");
+    app.play("v1", &web.url("/list.m3u8"), 0.0);
+    wait_up_to(Duration::from_secs(30), "the end", || {
+        setup.pictures().len() >= 239
+    });
+    let pictures = setup.pictures();
+    let gaps = pictures.windows(2).map(|p| p[1].at - p[0].at);
+    let longest = gaps.max().unwrap();
+    println!("longest stop: {longest:?}");
+    assert!(longest > Duration::from_secs(1), "{longest:?}");
+    assert!(longest < pause + Duration::from_secs(1), "{longest:?}");
+}

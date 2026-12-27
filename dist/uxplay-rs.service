@@ -1,0 +1,14 @@
+# User unit. Copy it to ~/.config/systemd/user/ and change the options.
+# While it is being tried beside UxPlay, keep another name, -m and port.
+[Unit]
+Description=AirPlay receiver (uxplay-rs)
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/uxplay-rs -n "Living room" -nh -p 7000 -vc "videoconvert n-threads=2 ! video/x-raw,format=I420,colorimetry=bt709" -srgb no -vs xvimagesink -fs -vsync no -hls -custom "AVC:1080;HEVC:0;VP9:0;AV1:0" -scrsv 1
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

@@ -1,0 +1,25 @@
+# Builds from this checkout: run `makepkg` inside dist/. It does not conflict with uxplay.
+pkgname=uxplay-rs
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="AirPlay receiver for screen mirroring, music and videos (UxPlay in Rust)"
+arch=(x86_64 aarch64)
+license=(GPL-3.0-or-later)
+depends=(gcc-libs glibc glib2 gstreamer gst-plugins-base-libs gst-plugins-base gst-plugins-good
+         gst-plugins-bad gst-libav)
+optdepends=('avahi: announce the receiver together with other services of the computer'
+            'gst-plugin-va: decode with the graphics card')
+makedepends=(cargo pkgconf)
+options=(!lto)
+
+build() {
+    cd "$startdir/.."
+    cargo build --release --locked
+}
+
+package() {
+    cd "$startdir/.."
+    install -Dm755 target/release/uxplay-rs "$pkgdir/usr/bin/uxplay-rs"
+    install -Dm644 dist/uxplay-rs.service "$pkgdir/usr/share/doc/uxplay-rs/uxplay-rs.service"
+    install -Dm644 -t "$pkgdir/usr/share/doc/uxplay-rs" README.md docs/*.md
+}

@@ -21,3 +21,6 @@ thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 zbus.workspace = true
+
+[dev-dependencies]
+uxplay-testclient.workspace = true

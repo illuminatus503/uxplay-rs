@@ -1,5 +1,6 @@
 //! A video that the player downloads by itself: HLS, or a file on a web server.
 
+use crate::buffering::Buffering;
 use crate::pipe::{Pipe, Waker, describe};
 use crate::window::Window;
 use crate::{Error, Options, ts};
@@ -51,7 +52,7 @@ pub struct Video {
     playing: bool,
     /// Where to go when that becomes possible.
     pub seek: Option<f64>,
-    buffering: bool,
+    buffering: Buffering,
     duration: Option<gst::ClockTime>,
     /// Start and end of the part where it is possible to seek.
     seekable: Option<(u64, u64)>,
@@ -123,7 +124,7 @@ impl Video {
             ready: false,
             playing: true,
             seek: Some(start).filter(|s| *s > 0.0),
-            buffering: false,
+            buffering: Buffering::default(),
             duration: None,
             seekable: None,
         })
@@ -140,6 +141,7 @@ impl Video {
                 return Some(change);
             }
         }
+        self.update_buffering(|b| b.tick(Instant::now()));
         if !self.ready && self.since.elapsed() > LOAD_TIMEOUT {
             return Some(Change::Failed("it takes too long to load".into()));
         }
@@ -171,8 +173,7 @@ impl Video {
                 }
             }
             View::Buffering(buffering) => {
-                self.buffering = buffering.percent() < 100;
-                self.apply_state();
+                self.update_buffering(|b| b.update(buffering.percent(), Instant::now()));
             }
             View::DurationChanged(_) => self.duration = None,
             View::Latency(_) => {
@@ -193,6 +194,19 @@ impl Video {
         None
     }
 
+    fn update_buffering(&mut self, update: impl FnOnce(&mut Buffering)) {
+        let before = self.buffering.is_waiting();
+        update(&mut self.buffering);
+        let waiting = self.buffering.is_waiting();
+        if waiting != before {
+            debug!(
+                "the video {}",
+                if waiting { "waits for data" } else { "goes on" }
+            );
+            self.apply_state();
+        }
+    }
+
     /// The video may now be seen.
     pub fn show(&mut self) {
         self.visible = true;
@@ -208,7 +222,7 @@ impl Video {
         if !self.ready || !self.visible {
             return;
         }
-        let state = if self.playing && !self.buffering {
+        let state = if self.playing && !self.buffering.is_waiting() {
             gst::State::Playing
         } else {
             gst::State::Paused
@@ -271,14 +285,14 @@ impl Video {
         let position = self
             .seek
             .unwrap_or_else(|| position.map_or(0.0, |p| seconds(p.nseconds())));
-        let moving = self.playing && !self.buffering;
+        let moving = self.playing && !self.buffering.is_waiting();
         Some(Playback {
             duration: self.duration.map_or(0.0, |d| seconds(d.nseconds())),
             position,
             rate: if moving { 1.0 } else { 0.0 },
             ready: true,
-            buffer_empty: self.buffering,
-            buffer_full: !self.buffering,
+            buffer_empty: self.buffering.is_empty(),
+            buffer_full: self.buffering.is_full(),
             seekable: self.seekable.map_or((0.0, 0.0), |(start, end)| {
                 (seconds(start), seconds(end.saturating_sub(start)))
             }),

@@ -11,6 +11,29 @@ use uxplay_protocol::pairing::Identity;
 use uxplay_protocol::service::DeviceId;
 use uxplay_server::player::{Client, Host};
 
+/// The file that tells `uxplay-beacon.py` of UxPlay which port to announce with Bluetooth. It is
+/// removed when this is dropped.
+pub struct Beacon(PathBuf);
+
+impl Beacon {
+    pub fn write(location: &Location, port: u16) -> Result<Self, String> {
+        let file = resolve(location, ".uxplay.ble")?;
+        let mut data = port.to_le_bytes().to_vec();
+        data.extend(std::process::id().to_le_bytes());
+        // The script checks that the process still has this name.
+        data.extend(std::env::args().next().unwrap_or_default().into_bytes());
+        fs::write(&file, data).map_err(|error| format!("{}: {error}", file.display()))?;
+        info!("data for the Bluetooth beacon in {}", file.display());
+        Ok(Self(file))
+    }
+}
+
+impl Drop for Beacon {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
 /// The usual file, if the option names none.
 fn resolve(location: &Location, name: &str) -> Result<PathBuf, String> {
     match location {
@@ -254,6 +277,14 @@ mod tests {
         assert_eq!(fs::read_to_string(folder.join("dacp")).unwrap(), "A\n1\n");
         gate.remote_control(None);
         assert!(!folder.join("dacp").exists());
+
+        let beacon = Beacon::write(&Location::File(folder.join("ble")), 0x1234).unwrap();
+        let data = fs::read(folder.join("ble")).unwrap();
+        assert_eq!(data[..2], [0x34, 0x12]);
+        assert_eq!(data[2..6], std::process::id().to_le_bytes());
+        assert!(data.len() > 6);
+        drop(beacon);
+        assert!(!folder.join("ble").exists());
 
         let key = Location::File(folder.join("key"));
         let id = DeviceId([2, 0, 0, 0, 0, 1]);

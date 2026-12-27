@@ -2,6 +2,7 @@
 //! videos.
 
 mod audio;
+mod buffering;
 mod cover;
 mod mirror;
 mod options;

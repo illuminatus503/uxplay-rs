@@ -12,6 +12,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::{Arc, mpsc};
+use std::time::Duration;
 use tracing::{error, info, warn};
 use uxplay_discovery::{Announcement, Service};
 use uxplay_media::{Event, GstPlayer};
@@ -20,6 +21,9 @@ use uxplay_protocol::info::Display;
 use uxplay_protocol::service::{Access, Features, Receiver};
 use uxplay_server::Server;
 use uxplay_server::session::{Auth, Config, StreamPorts};
+
+/// Longest time for ending in an orderly way.
+const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What wakes the main thread.
 enum Notice {
@@ -195,7 +199,20 @@ fn run(settings: &Settings) -> Result<(), String> {
     }
     info!("uxplay-rs {}: \"{name}\"", env!("CARGO_PKG_VERSION"));
     let media = settings.media(&name);
-    let missing = uxplay_media::missing_elements(&media).map_err(|e| e.to_string())?;
+    let mut missing = uxplay_media::missing_elements(&media).map_err(|e| e.to_string())?;
+    if settings.hls {
+        let is_missing = |name: &&str| !uxplay_media::has_element(name);
+        let needed = ["playbin3", "souphttpsrc", "tsdemux", "avdec_h264"];
+        missing.extend(
+            needed
+                .iter()
+                .filter(|n| is_missing(n))
+                .map(ToString::to_string),
+        );
+        if ["hlsdemux2", "hlsdemux"].iter().all(is_missing) {
+            missing.push("hlsdemux2".into());
+        }
+    }
     if !missing.is_empty() {
         let missing = missing.join(", ");
         return Err(format!(
@@ -230,6 +247,9 @@ fn run(settings: &Settings) -> Result<(), String> {
     ];
     let server = Server::start(config, &addresses, port, player, gate)
         .map_err(|error| format!("cannot listen on port {port}: {error}"))?;
+    let beacon = settings.ble.as_ref();
+    let beacon = beacon.map(|location| host::Beacon::write(location, server.port()));
+    let _beacon = beacon.transpose()?;
     let services = vec![
         Service {
             name: receiver.raop_name(),
@@ -245,14 +265,25 @@ fn run(settings: &Settings) -> Result<(), String> {
         },
     ];
     let announcement = Announcement::start(services).map_err(|e| e.to_string())?;
-    main_loop(settings, &inbox, &server);
+    let result = main_loop(settings, &inbox, &server);
+    // Something in GStreamer or the network could hold us: then the system cleans up.
+    std::thread::spawn(|| {
+        std::thread::sleep(STOP_TIMEOUT);
+        error!("it does not end by itself");
+        std::process::exit(1);
+    });
     // First nobody can find us, and then nobody is connected.
     drop(announcement);
     drop(server);
-    Ok(())
+    result
 }
 
-fn main_loop(settings: &Settings, inbox: &mpsc::Receiver<Notice>, server: &Server) {
+fn main_loop(
+    settings: &Settings,
+    inbox: &mpsc::Receiver<Notice>,
+    server: &Server,
+) -> Result<(), String> {
+    let mut result = Ok(());
     let mut screensaver = None;
     if settings.screensaver != cli::ScreenSaver::Normal && settings.media.video_sink.is_some() {
         screensaver = Some(ScreenSaver::new());
@@ -265,6 +296,10 @@ fn main_loop(settings: &Settings, inbox: &mpsc::Receiver<Notice>, server: &Serve
         match notice {
             Notice::Stop => {
                 info!("stopping");
+                break;
+            }
+            Notice::Player(Event::Crashed) => {
+                result = Err("the player failed".into());
                 break;
             }
             Notice::Player(Event::WindowClosed) => server.close_clients(),
@@ -282,4 +317,5 @@ fn main_loop(settings: &Settings, inbox: &mpsc::Receiver<Notice>, server: &Serve
     if let Some(screensaver) = &mut screensaver {
         screensaver.inhibit(false);
     }
+    result
 }

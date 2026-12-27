@@ -11,7 +11,8 @@ UxPlay 1.74 with the same behaviour towards the client, and a different internal
 | `protocol` | Pure logic: HTTP/RTSP parsing, pairing, SRP, digest auth, stream decryption, packet parsing, NTP filter, RTP reordering, HLS playlists, DMAP, TXT records. No sockets, threads or clocks | `playfair` |
 | `server` | Sockets and threads: control connections, mirror (TCP), audio (UDP) and timing (UDP). Talks to a player only through the `Player` trait | `protocol` |
 | `discovery` | DNS-SD registration: Avahi over D-Bus, or an embedded responder when there is no Avahi | – |
-| `media` | GStreamer pipelines, the player actor, the X11 hold window, recording | – |
+| `media` | GStreamer pipelines, the player actor, the X11 hold window. Implements `Player` | `server` |
+| `testclient` | A simulated iPhone, for the tests | `protocol` |
 | `app` | Binary `uxplay-rs`: command line, wiring, screensaver, files (cover art, metadata, DACP) | all |
 
 `protocol` and `server` build and test without GStreamer. The split between them exists so that
@@ -25,7 +26,8 @@ everything that parses network data is a function from bytes to values, which ca
   `handle(connection, request)`, which returns the response and never blocks on the player: the
   player downloads playlists from this same server, so waiting for it would be a deadlock.
 - One player thread, and the threads that GStreamer creates.
-- One watchdog thread that ends a session when the client has been silent for too long.
+- The accept thread wakes up once per second and ends a session when its client has been silent
+  for too long.
 
 Plain threads and blocking sockets with timeouts were chosen over an async runtime. There are at
 most about 15 sockets, the player must be on its own thread in any case, and the binary and its
@@ -35,18 +37,24 @@ memory use stay smaller, which matters on a Raspberry Pi 3B.
 
 The C version crashed because the main loop, the HTTP thread and the mirror thread all used,
 stopped and destroyed the same global renderer. Here one thread owns every pipeline and receives
-commands through a bounded channel:
+commands through a channel:
 
 ```
  control connections ──┐
- mirror / audio thread ─┼── Command ──► player thread ── owns ──► Screen { Idle | Mirror | Hls | CoverArt }
- GStreamer bus ─────────┘                                          Option<AudioPipeline>, HoldWindow
+ mirror / audio thread ─┼── Command ──► player thread ── owns ──► mirror, video, cover, sound,
+ GStreamer bus ─────────┘                                          and a video that is being prepared
 ```
 
-`Screen` is an enum, so exactly one thing is visible. The only second pipeline is a video being
-prepared, which is a field of its own (`Option<Preparing>`) and has a time limit.
+Only the player thread puts something on the screen, and it removes what was there first. A video
+that is being prepared is invisible, may exist together with a mirror, and has a time limit.
 
-Every mirroring stream, audio stream and HLS video has an id. A command that ends something names
+The channel has no limit, so that nobody ever waits for the player. What clients can send often or
+is large does not go through it: frames have their own path (below), a cover is kept in a slot for
+one image, and many bus messages cause one wake-up.
+
+Every mirroring stream, audio stream and HLS video has an id, and ids grow with time. If two of
+them want the screen, the newer one gets it. A mirror that a video replaced comes back by itself
+when the video ends and the phone still sends pictures (at the next key frame). A command that ends something names
 the id that it wants to end, and is ignored if that is no longer the current one. The late
 `TEARDOWN` of a mirroring session therefore cannot stop the HLS video that replaced it, whatever
 the order in which the requests arrive.
@@ -75,18 +83,22 @@ requests inside each session, not from the DNS-SD record. (Observed with an iPho
 
 ## Ends of a stream
 
-The bus of a pipeline wakes the player thread with a non-blocking `try_send`; the thread then
-drains the bus. A streaming thread never waits for the player, so stopping a pipeline (which waits
+The sync handler of a bus puts the message in a queue of the pipeline and wakes the player thread. A streaming thread never waits for the player, so stopping a pipeline (which waits
 for its streaming threads) cannot deadlock. The one question that needs an answer at once, the X11
-window for a sink (`prepare-window-handle`), is answered in the bus sync handler from a small
-shared value, not by the player thread.
+window for a sink (`prepare-window-handle`), is answered in the bus sync handler, behind a mutex
+of the window alone.
+
+The player tells the program three things through a callback: the user closed the window, the
+mirror cannot be shown (both end the session), and whether something is moving on the screen (for
+the screensaver). They are handled in the main thread, so the player never waits for the server.
 
 `TEARDOWN` with a list of streams ends those streams. `TEARDOWN` without one ends the whole session
 of that connection. If the player is downloading from this server at that moment, the client means
 the video (iOS 27 does this), and the video ends too; the session of another connection is never
 touched.
 
-If the video queue overflows, frames are dropped until the next key frame, never one by one.
+If the video queue overflows, frames are dropped until the next key frame (at most 3 s), never one
+by one. Frames that are only late are shown.
 
 | State | Event | Result |
 |---|---|---|
@@ -100,10 +112,20 @@ If the video queue overflows, frames are dropped until the next key frame, never
 
 ## Clock
 
-Everything uses the monotonic clock, which is also set explicitly as the clock of all pipelines. The C version uses
-the wall clock, and a Raspberry Pi has no battery-backed one: it jumps when the network time
+Everything uses the monotonic clock, which is also set explicitly as the clock of all pipelines.
+The C version uses the wall clock, and a Raspberry Pi has no battery-backed one: it jumps when the network time
 arrives. The client's times are converted to the local clock once per session (the first packet
 fixes the offset, as in the C version), so audio and video share one offset.
+
+## Videos
+
+Playlists arrive from the client through the reversed connection and are served to the player from
+this same server. Two repairs happen on the way:
+
+- Only one family of codecs is offered to the player (the one with the tallest picture that the
+  limits allow, H.264 if equal), so that it never changes between MPEG-TS and fragmented MP4.
+- YouTube's segments begin with arbitrary MPEG-TS continuity counters. `tsdemux` takes that for a
+  loss and drops key frames, so the counters are renumbered before it.
 
 ## Errors
 
@@ -113,9 +135,9 @@ fixes the offset, as in the C version), so audio and video share one offset.
   that stream. An error in a pipeline ends that pipeline, and the client is told through
   `/playback-info` or by closing the connection. None ends the process.
 - If a thread panics in spite of this, only its connection or stream ends. The player thread is
-  restarted by the process manager: the process exits with an error if that thread dies.
+  different: if it dies, the process ends with an error, and systemd starts it again.
 - Limits: 12 connections, 20 headers, 16 KiB of headers, 16 MiB per body, 32 MiB per video frame,
-  bounded channels, and a timeout on every blocking call.
+  bounded queues of media data, and a timeout on every blocking call.
 
 ## Dependencies
 

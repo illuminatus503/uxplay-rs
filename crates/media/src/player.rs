@@ -15,6 +15,7 @@ use gst::prelude::*;
 use gst_video::{NavigationEvent, NavigationMessage};
 use gstreamer as gst;
 use gstreamer_video as gst_video;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -35,6 +36,8 @@ pub enum Event {
     WindowClosed,
     /// The picture of the mirror cannot be shown: the client must be disconnected.
     MirrorFailed,
+    /// The player has a defect and has ended: the program must be started again.
+    Crashed,
     /// Whether there is a moving picture on the screen, which must then stay on.
     Showing(bool),
 }
@@ -115,7 +118,12 @@ impl GstPlayer {
         };
         let thread = thread::Builder::new()
             .name("player".into())
-            .spawn(move || actor.run(&receiver))?;
+            .spawn(move || {
+                let run = AssertUnwindSafe(|| actor.run(&receiver));
+                if catch_unwind(run).is_err() {
+                    (actor.on_event)(Event::Crashed);
+                }
+            })?;
         Ok(Self {
             commands,
             shared,

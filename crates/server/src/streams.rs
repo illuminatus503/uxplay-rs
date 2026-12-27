@@ -244,12 +244,14 @@ impl MirrorReceiver {
     fn event(&mut self, event: Event) {
         match event {
             Event::Format { codec, geometry } => {
-                if self.format != Some((codec, geometry)) {
+                let changed = self.format != Some((codec, geometry));
+                if changed {
                     info!("mirroring {codec:?} {geometry:?}");
                 }
                 self.format = Some((codec, geometry));
                 match &mut self.feed {
-                    Some(feed) => feed.resize(geometry),
+                    Some(feed) if changed => feed.resize(geometry),
+                    Some(_) => {}
                     None => self.feed = self.player.open_video(self.id, codec, geometry),
                 }
             }
