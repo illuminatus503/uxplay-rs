@@ -54,6 +54,8 @@ pub struct Connection {
     stream: TcpStream,
     data: Vec<u8>,
     cseq: Option<u32>,
+    /// RTSP also without CSeq: how an iPhone pairs a connection for videos.
+    pairing: bool,
     headers: Vec<(String, String)>,
 }
 
@@ -66,6 +68,7 @@ impl Connection {
             stream,
             data: Vec::new(),
             cseq: None,
+            pairing: false,
             headers: Vec::new(),
         }
     }
@@ -93,7 +96,7 @@ impl Connection {
     }
 
     pub fn send(&mut self, method: &str, target: &str, kind: Option<&str>, body: Vec<u8>) {
-        let protocol = if self.cseq.is_some() {
+        let protocol = if self.cseq.is_some() || self.pairing {
             Protocol::Rtsp
         } else {
             Protocol::Http
@@ -467,6 +470,18 @@ pub fn pair(control: &mut Connection) -> [u8; 32] {
     client.secret
 }
 
+/// What an iPhone does first on each connection for videos: it tries to verify, and as nothing
+/// was set up, it starts again from the beginning. RTSP requests, but with a session id and
+/// without CSeq.
+fn pair_for_video(connection: &mut Connection) {
+    connection.pairing = true;
+    let first = pairing::client::Client::new([0x66; 32]).first_message();
+    let reply = connection.post("POST", "/pair-verify", "application/octet-stream", first);
+    assert_eq!((reply.status, reply.body.len()), (200, 0));
+    pair(connection);
+    connection.pairing = false;
+}
+
 /// The mirrored screen.
 pub struct Screen {
     stream: TcpStream,
@@ -564,11 +579,13 @@ pub const MASTER: &str = "mlhls://localhost/master.m3u8";
 impl VideoApp {
     pub fn connect(server: SocketAddr, session_id: &str) -> Self {
         let mut control = Connection::airplay(server, session_id);
+        pair_for_video(&mut control);
         assert_eq!(control.request("GET", "/server-info").status, 200);
         let mut reverse = Connection::airplay(server, session_id)
             .with("X-Apple-Purpose", "event")
             .with("Upgrade", "PTTH/1.0")
             .with("Connection", "Upgrade");
+        pair_for_video(&mut reverse);
         let reply = reverse.request("POST", "/reverse");
         assert_eq!(reply.status, 101);
         Self {

@@ -590,9 +590,7 @@ impl Session {
         let result = match request.body.first() {
             Some(1) => match peer.pairing.verify_start(&request.body, with_pin) {
                 // Some clients skip /pair-setup. They work without this step.
-                Err(pairing::Error::OutOfOrder) => {
-                    return Response::ok().header("Content-Type", kind);
-                }
+                Err(pairing::Error::OutOfOrder) => return Response::ok(),
                 Err(error) => Err(error),
                 Ok((key, reply)) => {
                     let known = peer.pairing.is_pin_paired(&key)
@@ -1124,6 +1122,12 @@ impl Session {
                 }
             }
             ("POST", "/fp-setup2") => status(421, "Misdirected Request"),
+            // An iPhone also pairs each connection for videos, with RTSP requests without CSeq.
+            // Without this it shows an error, and never asks for the video.
+            ("POST", "/pair-setup") => self.pair_setup(id, request),
+            ("POST", "/pair-verify") => self.pair_verify(id, request),
+            ("POST", "/pair-pin-start") => self.pin_start(),
+            ("POST", "/pair-setup-pin") => self.pin_setup(id, request),
             _ => unknown(request),
         }
     }
