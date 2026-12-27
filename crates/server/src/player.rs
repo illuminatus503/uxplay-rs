@@ -42,8 +42,32 @@ pub struct Sound {
     pub discontinuity: bool,
 }
 
+/// What went wrong with the sound that is played as it arrives, since the last time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Playout {
+    /// Times that a packet came after its moment.
+    pub breaks: u32,
+    /// Packets that came much too late, and were not played.
+    pub dropped: u32,
+}
+
 pub trait AudioFeed: Send {
     fn push(&mut self, sound: Sound) -> Result<(), Closed>;
+
+    /// A packet that had been lost arrived this number of nanoseconds after it was missed, and
+    /// that was too late.
+    fn resend_needed(&mut self, _time: u64) {}
+
+    /// `None` if the client decides when to play the sound.
+    fn playout(&mut self) -> Option<Playout> {
+        None
+    }
+
+    /// Nanoseconds between the arrival of a packet, if it is not late, and its sound. `None` if
+    /// the client decides when to play it.
+    fn margin(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// What an audio stream contains.

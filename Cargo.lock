@@ -1574,6 +1574,7 @@ dependencies = [
  "gstreamer-app",
  "gstreamer-base",
  "gstreamer-video",
+ "proptest",
  "thiserror",
  "tracing",
  "tracing-subscriber",

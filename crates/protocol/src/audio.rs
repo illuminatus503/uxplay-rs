@@ -78,6 +78,19 @@ pub enum Control {
     Unknown,
 }
 
+/// What has happened since the last time that it was asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Counters {
+    /// Packets that arrived, without repeated ones.
+    pub packets: u32,
+    /// Packets that were missing when a later one arrived.
+    pub missing: u32,
+    /// Packets that arrived after they were asked for, in time.
+    pub resent: u32,
+    /// Packets that did not arrive in time.
+    pub given_up: u32,
+}
+
 pub struct Receiver {
     codec: Codec,
     key: Key,
@@ -92,6 +105,16 @@ pub struct Receiver {
     gap_since: Option<u64>,
     last_request: Option<(u16, u64)>,
     lost: bool,
+    /// The last packets that were given up: the first one, how many, and since when they were
+    /// missing.
+    given_up: Option<(u16, u16, u64)>,
+    /// How long the packet that arrived too late would have needed.
+    needed: Option<u64>,
+    /// Time of the last call of `next`.
+    now: u64,
+    /// How long to wait for a lost packet.
+    patience: u64,
+    counters: Counters,
 }
 
 impl Receiver {
@@ -107,7 +130,26 @@ impl Receiver {
             gap_since: None,
             last_request: None,
             lost: false,
+            given_up: None,
+            needed: None,
+            now: 0,
+            patience: codec.patience(),
+            counters: Counters::default(),
         }
+    }
+
+    pub fn take_counters(&mut self) -> Counters {
+        std::mem::take(&mut self.counters)
+    }
+
+    /// Sets how many nanoseconds to wait for a lost packet.
+    pub fn set_patience(&mut self, patience: u64) {
+        self.patience = patience;
+    }
+
+    /// If a lost packet arrived after its turn: how many nanoseconds it was missing.
+    pub fn take_needed(&mut self) -> Option<u64> {
+        self.needed.take()
     }
 
     pub fn is_synced(&self) -> bool {
@@ -133,7 +175,9 @@ impl Receiver {
                 Control::Sync
             }
             Some(0x56) => {
-                self.data(packet.get(4..).unwrap_or_default());
+                if self.accept(packet.get(4..).unwrap_or_default()) {
+                    self.counters.resent += 1;
+                }
                 Control::Resent
             }
             _ => Control::Unknown,
@@ -142,20 +186,31 @@ impl Receiver {
 
     /// Handles a packet of the data channel.
     pub fn data(&mut self, packet: &[u8]) {
+        self.accept(packet);
+    }
+
+    /// Returns whether the packet was new and in time.
+    fn accept(&mut self, packet: &[u8]) -> bool {
         let (Some(seq), Some(rtp_time)) = (be16(packet, 2), be32(packet, 4)) else {
-            return;
+            return false;
         };
         let Some(payload) = packet.get(HEADER_LEN..) else {
-            return;
+            return false;
         };
         // 44-byte ALAC packets only describe the format.
         if self.codec == Codec::Alac && packet.len() == 44 {
-            return;
+            return false;
         }
         let first = *self.first.get_or_insert(seq);
         let distance = seq.wrapping_sub(first);
         if distance > 0x8000 {
-            return; // Too late: its turn has passed.
+            // Too late: its turn has passed.
+            if let Some((first, count, since)) = self.given_up
+                && seq.wrapping_sub(first) < count
+            {
+                self.needed = Some(self.now.saturating_sub(since));
+            }
+            return false;
         }
         let mut at = usize::from(distance);
         if at >= CAPACITY {
@@ -167,12 +222,15 @@ impl Receiver {
             at = 0;
         }
         if self.queue.len() <= at {
+            let missing = at - self.queue.len();
+            self.counters.missing += u32::try_from(missing).unwrap_or(0);
             self.queue.resize_with(at + 1, || None);
         }
         let Some(slot) = self.queue.get_mut(at) else {
-            return;
+            return false;
         };
-        if slot.is_none() {
+        let new = slot.is_none();
+        if new {
             let mut data = payload.to_vec();
             if data.is_empty() {
                 data = NO_DATA.to_vec();
@@ -180,13 +238,24 @@ impl Receiver {
                 crypto::cbc_decrypt_packet(&self.key, &self.iv, &mut data);
             }
             *slot = Some(Entry { data, rtp_time });
+            self.counters.packets += 1;
         }
+        new
+    }
+
+    /// The client's time for an RTP time, if their relation is known.
+    pub fn remote_time(&self, rtp_time: u32) -> Option<u64> {
+        let sync = self.sync?;
+        let samples = rtp_time.wrapping_sub(sync.rtp).cast_signed();
+        let elapsed = (f64::from(samples) * 1e9 / SAMPLE_RATE) as i64;
+        Some(sync.remote.saturating_add_signed(elapsed))
     }
 
     /// Next packet in order. After a loss it returns nothing until the packet arrives again, or
     /// until it is too late for it.
     pub fn next(&mut self, now: u64) -> Option<Packet> {
-        let sync = self.sync?;
+        self.now = now;
+        self.sync?;
         loop {
             match self.queue.front()? {
                 Some(_) => {
@@ -195,23 +264,27 @@ impl Receiver {
                     if entry.data == NO_DATA {
                         continue;
                     }
-                    let samples = entry.rtp_time.wrapping_sub(sync.rtp).cast_signed();
-                    let elapsed = (f64::from(samples) * 1e9 / SAMPLE_RATE) as i64;
                     return Some(Packet {
                         data: entry.data,
                         rtp_time: entry.rtp_time,
-                        remote_time: sync.remote.saturating_add_signed(elapsed),
+                        remote_time: self.remote_time(entry.rtp_time)?,
                         discontinuity: std::mem::take(&mut self.lost),
                     });
                 }
                 None => {
                     let since = *self.gap_since.get_or_insert(now);
-                    if self.can_resend && now.saturating_sub(since) < self.codec.patience() {
+                    if self.can_resend && now.saturating_sub(since) < self.patience {
                         return None;
                     }
+                    let first = self.first.unwrap_or(0);
+                    let mut count = 0;
                     while matches!(self.queue.front(), Some(None)) {
                         self.advance();
+                        count += 1;
                     }
+                    self.counters.given_up += u32::from(count);
+                    self.given_up = Some((first, count, since));
+                    self.gap_since = None;
                     self.lost = true;
                 }
             }
@@ -251,6 +324,11 @@ impl Receiver {
         self.gap_since = None;
         self.lost = true;
     }
+}
+
+/// RTP time of a packet of the data channel.
+pub fn rtp_time(packet: &[u8]) -> Option<u32> {
+    be32(packet, 4)
 }
 
 /// Request to send packets again.
@@ -374,6 +452,7 @@ mod tests {
             Control::Resent
         );
         assert_eq!(drain(&mut receiver, 0), [2, 3, 4, 5]);
+        assert_eq!(receiver.take_counters().resent, 2);
         assert_eq!(receiver.missing(60 * MS), None);
     }
 
@@ -387,7 +466,15 @@ mod tests {
         assert_eq!(drain(&mut receiver, 100 * MS), []);
         assert!(receiver.next(300 * MS).unwrap().discontinuity);
         assert_eq!(drain(&mut receiver, 300 * MS), []);
+        // The first ones arrive after all, too late.
+        assert_eq!(receiver.take_needed(), None);
+        receiver.control(&client::resent(&packet(3)));
+        assert_eq!(receiver.take_needed(), Some(300 * MS));
         assert_eq!(drain(&mut receiver, 600 * MS), [6]);
+        let counters = receiver.take_counters();
+        assert_eq!((counters.packets, counters.missing), (3, 3));
+        assert_eq!((counters.resent, counters.given_up), (0, 3));
+        assert_eq!(receiver.take_counters(), Counters::default());
         assert_eq!(resend_request(1, 2, 3), [0x80, 0xd5, 0, 1, 0, 2, 0, 3]);
     }
 

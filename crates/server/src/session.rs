@@ -504,8 +504,9 @@ impl Session {
             }
         };
         debug!(
-            "{id} session {} {} {}{details} -> {}",
+            "{id} session {} {:?} {} {}{details} -> {}",
             journal::session(request.header("X-Apple-Session-ID")),
+            request.protocol,
             request.method,
             journal::target(request),
             response.status

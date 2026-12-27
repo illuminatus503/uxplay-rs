@@ -3,7 +3,7 @@
 //! stops for `STALL_MS` every `EVERY` seconds (1), and then everything arrives at once. One packet
 //! of each `LOSS` is lost (0: none), and is sent again if the receiver asks for it.
 //!
-//! Prints the time (`CLOCK_MONOTONIC`, in seconds) of the first and of the last packet.
+//! Prints a line at the moment of the first packet and another at the moment of the last one.
 
 use std::time::{Duration, Instant};
 use uxplay_testclient::{Pairing, Phone, uptime};
@@ -35,7 +35,7 @@ fn main() {
     let first = uptime();
     let (mut sent, mut feedback, mut requests) = (0_usize, 0, 0);
     let mut again: Vec<(f64, usize)> = Vec::new();
-    let mut last = 0.0;
+    println!("first");
     loop {
         let time = start.elapsed().as_secs_f64();
         let stalled = time > 3.0 && time % every < stall;
@@ -50,7 +50,6 @@ fn main() {
             if loss == 0 || sent < 200 || sent % loss != 0 {
                 speaker.packet(sent as u16, rtp, packets[sent % packets.len()]);
             }
-            last = time;
             sent += 1;
         }
         let mut request = [0; 64];
@@ -73,8 +72,7 @@ fn main() {
         }
         std::thread::sleep(Duration::from_millis(2));
     }
-    let zero = first as f64 / 1e9;
-    println!("{zero:.3} {:.3}", zero + last);
+    println!("last");
     eprintln!("{sent} packets, {requests} requests to send again");
     // What is on its way can still be heard.
     std::thread::sleep(Duration::from_millis(1500));

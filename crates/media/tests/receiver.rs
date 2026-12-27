@@ -150,6 +150,69 @@ fn sound_of_a_mirror() {
     });
 }
 
+/// Without synchronisation (`-vsync no`), a bad network is heard once, and not each time.
+#[test]
+fn sound_through_a_bad_network() {
+    let setup = start(|o| o.sync_mirror = false);
+    let (mut phone, _screen) = mirror(&setup);
+    let speaker = phone.start_audio(8);
+    let mut data: &[u8] = include_bytes!("data/tone.eld");
+    let mut packets = Vec::new();
+    while let [a, b, rest @ ..] = data {
+        let (packet, rest) = rest.split_at(usize::from(*a) << 8 | usize::from(*b));
+        packets.push(packet);
+        data = rest;
+    }
+    let begin = Instant::now();
+    speaker.sync(0, uptime());
+    for n in 0..400_u32 {
+        let time = Duration::from_secs(1) * (n * 480) / 44_100;
+        std::thread::sleep(time.saturating_sub(begin.elapsed()));
+        // The network stops for 400 ms, twice.
+        if n == 100 || n == 250 {
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        speaker.packet(n as u16, n * 480, packets[n as usize % packets.len()]);
+    }
+    let heard = |after: Duration| setup.sounds().iter().any(|s| s.at > begin + after);
+    wait("the end", || heard(Duration::from_millis(4600)));
+    let longest = |from: u64, to: u64| {
+        let part = begin + Duration::from_millis(from)..begin + Duration::from_millis(to);
+        let sounds = setup.sounds();
+        let times = sounds.iter().map(|s| s.at).filter(|at| part.contains(at));
+        let times: Vec<Instant> = times.collect();
+        let gaps = times.windows(2).map(|w| w[1] - w[0]);
+        gaps.max().expect("sound")
+    };
+    let (first, second) = (longest(1000, 2200), longest(2600, 4400));
+    println!("breaks: {first:?}, {second:?}");
+    assert!((100..400).contains(&first.as_millis()), "{first:?}");
+    assert!(second < Duration::from_millis(90), "{second:?}");
+}
+
+/// Music without synchronisation, and a jump to another part of it.
+#[test]
+fn music_as_it_arrives() {
+    let setup = start(|_| {});
+    let (mut phone, _screen) = mirror(&setup);
+    let speaker = phone.start_audio(2);
+    let packets = music(250);
+    let mut play = |from: u16, rtp: u32| {
+        setup.clear();
+        speaker.sync(rtp, uptime());
+        for (n, packet) in packets.iter().enumerate().take(125) {
+            speaker.packet(from + n as u16, rtp + n as u32 * 352, packet);
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        let loud = || setup.sounds().iter().filter(|s| s.level > 1000).count();
+        wait("the music", || loud() >= 115);
+    };
+    play(0, 0);
+    let reply = phone.control.request("FLUSH", "rtsp://127.0.0.1/1");
+    assert_eq!(reply.status, 200);
+    play(500, 90_000_000);
+}
+
 /// #611: without a sound card, the picture goes on.
 #[test]
 fn no_sound_card() {

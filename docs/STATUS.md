@@ -1,7 +1,11 @@
 # Status
 
 Updated with each commit. "Tested" means automatic tests in this repository, with a simulated
-phone. **Nothing has been tried with a real iPhone, on a real screen or with a real loudspeaker.**
+phone.
+
+With a real iPhone, on a PC with X11 (`xvimagesink`) and PulseAudio on PipeWire: the picture of a
+mirror is fluid. Its sound had breaks. The cause is not known for certain; the margin that depends
+on the network (below) was made for that, and has not been tried with the iPhone yet.
 
 ## Done and tested
 
@@ -12,6 +16,7 @@ phone. **Nothing has been tried with a real iPhone, on a real screen or with a r
 | `/info` without video inside a mirroring session, and with it elsewhere | the same |
 | Mirror: every frame, rotation in the same pipeline, delay, damaged data, return after a video | `crates/media/tests/receiver.rs`, with real pipelines and a sink that takes notes |
 | Sound: ALAC, AAC-ELD, synchronisation with the picture, no sound card | the same |
+| Sound without `-vsync`: a margin that depends on the network, small corrections of speed, short holes that are filled | unit tests in `margin.rs` and `stretch.rs`, `sound_through_a_bad_network` in `receiver.rs`, and `tools/son.py` |
 | Videos: HLS from a web server and through the reversed connection, segments with broken continuity counters, pause, early seeks, addresses that cannot be played | the same |
 | Mirror → video → mirror with the commands in every order | the same (`ROUNDS=400` for longer) |
 | How long the X11 window stays: 0.3 s without clients, 2.5 s with one connection, 8 s with more, 25 s for a video that loads | unit tests in `crates/media/src/hold.rs`; the number of connections, and a client that vanishes, in `sessions.rs` |
@@ -31,6 +36,16 @@ Tried by hand on Arch Linux:
 - `tools/`: 215 malformed requests without a crash; a download that stops for 12 s gives a pause
   of 2 to 3 s; with 85 % of the needed speed, 31 s of video are seen in 38 s; 24 ends by SIGTERM, the
   slowest in 0.26 s.
+- The sound of a mirror with `-vsync no`, recorded from a PulseAudio sink that nobody hears
+  (`tools/son.py`), in 15 s:
+
+  | The network stops for | UxPlay-like output, without the margin | Now | Heard after its arrival |
+  |---|---|---|---|
+  | never | no break | no break | 0.23 s |
+  | 200 ms, each second | no break | no break | 0.23 to 0.26 s |
+  | 300 ms, each second | 2 breaks | 1 break | 0.36 s |
+  | 500 ms, each 2 s | 3 breaks | 1 break | 0.56 s |
+  | 800 ms, each 5 s | 2 breaks, and 0.8 s late for ever | 2 breaks | 0.6 s, the maximum |
 
 - The X11 window with `xvimagesink`, in a hidden Xwayland: `crates/media/tests/window.rs`. These 8
   tests are ignored by `check.sh`, because they need an X server; the file says how to run them.
@@ -66,6 +81,8 @@ Tried by hand on Arch Linux:
 - Late pictures are shown, not dropped. If the decoder is more than 300 pictures behind, it
   continues at the next key frame.
 - All AAC-ELD packets go to the decoder; UxPlay drops those with an unusual first byte.
+- With `-vsync no`, sound that arrives late moves the rest at most to 0.6 s after its arrival, and
+  this goes back to 0.23 s when the network is good again. In UxPlay it only grows.
 - After running out of data, a video goes on at 30 % of the buffer or when it grows no more.
 - `-nofreeze` is always on.
 

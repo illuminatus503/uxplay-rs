@@ -640,7 +640,7 @@ mod tests {
     fn living_room() {
         let settings = run(&[
             "-n",
-            "Salon PC",
+            "Sala",
             "-nh",
             "-p",
             "7000",
@@ -660,14 +660,14 @@ mod tests {
             "1",
         ])
         .unwrap();
-        assert_eq!(settings.name, "Salon PC");
+        assert_eq!(settings.name, "Sala");
         assert!(!settings.add_hostname && settings.hls);
         assert_eq!(
             (settings.tcp, settings.udp),
             ([7000, 7001, 7002], [7000, 7001, 7002])
         );
         assert_eq!(settings.screensaver, ScreenSaver::OffWhileVideo);
-        let media = settings.media("Salon PC");
+        let media = settings.media("Sala");
         assert!(media.fullscreen && media.uses_x11_window() && !media.sync_mirror);
         assert!(media.converter.starts_with("videoconvert n-threads=2 ! "));
         assert!(!media.converter.contains("sRGB"));

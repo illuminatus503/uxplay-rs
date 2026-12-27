@@ -369,6 +369,7 @@ impl Audio {
             retry_at: 0,
             retry_after: 500 * MS,
             flush: Arc::clone(&flush),
+            report: Report::new(now()),
         };
         let data_port = data.local_addr()?.port();
         let control_port = control.local_addr()?.port();
@@ -424,6 +425,41 @@ struct AudioReceiver {
     /// Doubled each time, because a sound card that fails once usually fails again.
     retry_after: u64,
     flush: Arc<AtomicBool>,
+    report: Report,
+}
+
+/// What is told about the network every 10 seconds (`-d`).
+struct Report {
+    since: u64,
+    last_arrival: Option<u64>,
+    /// Longest time without packets.
+    silence: u64,
+    /// Shortest and longest time between the moment of a packet and its arrival.
+    delay: Option<(i64, i64)>,
+}
+
+impl Report {
+    const INTERVAL: u64 = 10_000 * MS;
+
+    fn new(since: u64) -> Self {
+        Self {
+            since,
+            last_arrival: None,
+            silence: 0,
+            delay: None,
+        }
+    }
+
+    fn arrival(&mut self, now: u64, time: Option<u64>) {
+        if let Some(last) = self.last_arrival.replace(now) {
+            self.silence = self.silence.max(now.saturating_sub(last));
+        }
+        if let Some(time) = time {
+            let delay = now.cast_signed().saturating_sub(time.cast_signed());
+            let (least, most) = self.delay.unwrap_or((delay, delay));
+            self.delay = Some((least.min(delay), most.max(delay)));
+        }
+    }
 }
 
 impl AudioReceiver {
@@ -447,6 +483,13 @@ impl AudioReceiver {
             if self.flush.swap(false, Ordering::Relaxed) {
                 self.packets.flush();
             }
+            if now().saturating_sub(self.report.since) >= Report::INTERVAL {
+                self.tell();
+            }
+            if let Some(margin) = self.feed.as_ref().and_then(|feed| feed.margin()) {
+                // Until the moment of the packet, except what the decoder needs.
+                self.packets.set_patience(margin.saturating_sub(60 * MS));
+            }
             // Each socket is read until it is empty, but not forever.
             for _ in 0..64 {
                 let Ok(len) = control.recv(&mut buffer) else {
@@ -467,6 +510,13 @@ impl AudioReceiver {
                         .assume_sync(packet, remote.saturating_add(DELAY));
                 }
                 self.packets.data(packet);
+                let arrival = now();
+                let remote = audio::rtp_time(packet).and_then(|t| self.packets.remote_time(t));
+                let time = remote.map(|remote| self.clock.local(remote, arrival));
+                self.report.arrival(arrival, time);
+            }
+            if let (Some(needed), Some(feed)) = (self.packets.take_needed(), &mut self.feed) {
+                feed.resend_needed(needed);
             }
             while let Some(packet) = self.packets.next(now()) {
                 self.play(packet);
@@ -479,7 +529,42 @@ impl AudioReceiver {
                 }
             }
         }
+        self.tell();
         Ok(())
+    }
+
+    fn tell(&mut self) {
+        let report = std::mem::replace(&mut self.report, Report::new(now()));
+        self.report.last_arrival = report.last_arrival;
+        let counters = self.packets.take_counters();
+        let margin = self.feed.as_ref().and_then(|feed| feed.margin());
+        let playout = self.feed.as_mut().and_then(|feed| feed.playout());
+        if counters.packets == 0 {
+            return;
+        }
+        let playout = match (margin, playout) {
+            (Some(margin), Some(p)) => format!(
+                "; heard {} ms after it arrives, {} breaks, {} too late",
+                margin / MS,
+                p.breaks,
+                p.dropped
+            ),
+            _ => String::new(),
+        };
+        let (least, most) = report.delay.unwrap_or_default();
+        debug!(
+            "sound {:?} in {:.1} s: {} packets, {} missing, {} sent again in time, {} given up; \
+             longest silence {} ms; delay from {} to {} ms{playout}",
+            self.format.codec,
+            now().saturating_sub(report.since) as f64 / 1e9,
+            counters.packets,
+            counters.missing,
+            counters.resent,
+            counters.given_up,
+            report.silence / MS,
+            least / MS.cast_signed(),
+            most / MS.cast_signed(),
+        );
     }
 
     fn play(&mut self, packet: audio::Packet) {

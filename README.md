@@ -29,7 +29,8 @@ Nothing has to be stopped or installed. It needs its own name, device id and por
         -vs xvimagesink -fs -vsync no -hls -custom "AVC:1080;HEVC:0;VP9:0;AV1:0"
 
 With `-p N` the ports N, N+1 and N+2 must be open in the firewall, for TCP and UDP. Ctrl+C ends it.
-`-d` writes more to the terminal. Remember that `~/.uxplayrc` is read here too; `-rc FILE` uses
+`-d` writes more to the terminal: each request of the client, and every 10 s how the network and the
+sound are doing. It contains no names, titles or addresses of videos. Remember that `~/.uxplayrc` is read here too; `-rc FILE` uses
 another file.
 
 Two receivers can run at the same time, but both cannot use the full screen at once.
@@ -54,7 +55,7 @@ For 64-bit Raspberry Pi OS Lite, without X11:
 
     sudo apt install gstreamer1.0-plugins-{base,good,bad} gstreamer1.0-libav gstreamer1.0-alsa \
         libgstreamer-plugins-base1.0-dev pkg-config gcc avahi-daemon
-    uxplay-rs -n Salon -nh -p 7000 -vs kmssink -fs -v4l2 -bt709 -srgb no -vsync no -hls -rpi 3
+    uxplay-rs -n Sala -nh -p 7000 -vs kmssink -fs -v4l2 -bt709 -srgb no -vsync no -hls -rpi 3
 
 - Compile it on another computer if possible: 1 GB of memory is little for it. With
   `CARGO_BUILD_JOBS=1` it should be enough together with swap. For cross-compilation, the linker and
