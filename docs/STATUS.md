@@ -84,6 +84,9 @@ Tried by hand on Arch Linux:
 - All AAC-ELD packets go to the decoder; UxPlay drops those with an unusual first byte.
 - With `-vsync no`, sound that arrives late moves the rest at most to 0.6 s after its arrival, and
   this goes back to 0.23 s when the network is good again. In UxPlay it only grows.
+- Known problem: with `MALLOC_PERTURB_=165`, stopping a video right after a movement crashes in about
+  one of ten cases, inside `iHD_drv_video.so` (`vaEndPicture`). Without it, never in 35 tries.
+  Holding the input of the decoder before stopping does not help.
 - After running out of data, a video goes on at 30 % of the buffer, when it grows no more, or with
   one second of film if the network brings 1.5 times what the film needs. UxPlay waits for 100 %.
 - A video begins to load at its initial position. UxPlay loads the start first and then moves.

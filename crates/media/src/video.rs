@@ -302,12 +302,12 @@ impl Video {
         }
     }
 
-    /// Goes to a position, or remembers it until the video is loaded.
     /// To be called right after `start`: the position where it begins.
     pub fn begin_at(&mut self, position: f64) {
         self.seek = Some(position).filter(|p| *p > 0.0);
     }
 
+    /// Goes to a position, or remembers it until the video is loaded.
     pub fn seek_to(&mut self, position: f64) {
         if self.is_near(position) {
             info!("the video is already at {position:.1} s");
