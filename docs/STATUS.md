@@ -51,6 +51,12 @@ Tried by hand on Arch Linux:
   In a mirror, 0.37 s goes down to 0.23 s after 2.5 to 3 minutes without stalls; that descent is
   only tested in `margin.rs`, with simulated time.
 
+- The quality of a playlist changing while it plays, with `xvimagesink -fs` in a hidden Xwayland and
+  a local network of variable speed (`tools/calidad.py`): 1080 → 360 → 720 → 1080 lines, and 480 →
+  240 → 1080. 15 pictures per second of the screen show no black one, the window is the same and
+  keeps its size, and the picture fills the same place. With 12 → 1.5 → 12 Mbit/s nothing stands
+  still for more than 0.25 s. With 3 → 0.9 Mbit/s it does wait, up to 4.3 s each time: the piece
+  that was being downloaded is too big for the network. The change itself adds nothing.
 - The X11 window with `xvimagesink`, in a hidden Xwayland: `crates/media/tests/window.rs`. These 8
   tests are ignored by `check.sh`, because they need an X server; the file says how to run them.
   They measure when the window closes, that it stays between an advertisement and a video, that

@@ -14,6 +14,7 @@ a folder with: a link `uxplay-NAME` to each binary, these scripts, and `hls/` wi
 | `cambio.py NAME PORT` | As YouTube on an iPhone: another video, with a seek to 20 s before its playlists are here (some 25 s must be reached), and then a web server that only answers 404. It needs `red.py`, and in `hls/` 60 s in pieces of 6 s with the same list as `m.m3u8` and `l.m3u8` |
 | `son.py ./BINARY PORT SECONDS STALL_MS LOSS EVERY` | Sound through a bad network: breaks, clicks and delay of what a speaker would play. It makes its own PulseAudio sink, and needs `stalls` (an example of `testclient`) and `crates/media/tests/data/tone.eld`. With `SOUND=tone.alac` it is music: see the script |
 | `carga.py ./BINARY PORT MBIT RTT_MS [START]` | How long a video needs to move after `/play` and after each seek, through a network with that speed and latency, and which qualities were loaded. `hls/` needs 90 s in several qualities: see below |
+| `calidad.py ./BINARY PORT DISPLAY [MBIT:SECONDS...]` | Changes of quality while a video plays, in a real window on a hidden X server: black or still pictures, and the size of the window. It needs `ffmpeg` and the `hls/` of `carga.py` |
 | `term.py` | SIGTERM at any moment, also just after `/play` |
 
 The qualities for `carga.py`, in pieces of 5 s:
