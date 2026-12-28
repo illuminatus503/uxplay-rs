@@ -125,7 +125,7 @@ try:
     for case, options in CASES:
         if len(sys.argv) > 3 and case.__name__ not in sys.argv[3:]: continue
         c, r = run(sys.argv[1], 'c', 7300, case, options), run(sys.argv[2], 'rust', 7310, case, options); same = sum(x == y for x, y in zip(c, r)); print(f'== {case.__name__}: {same} of {max(len(c), len(r))} replies are the same', flush=True)
-        for x, y in zip(c, r):
-            if x != y: print('  ', x[0], x[1] if x[1] == y[1] else '', *(f'\n      C    {a}\n      Rust {b}' for a, b in zip(x[1:], y[1:]) if a != b), flush=True)
+        for i, (x, y) in enumerate(zip(c, r)):
+            if x != y: print('  ', x[0], f'(after {c[i - 1][0]})', x[1] if x[1] == y[1] else '', *(f'\n      C    {a}\n      Rust {b}' for a, b in zip(x[1:], y[1:]) if a != b), flush=True)
         if len(c) != len(r): print('   other number of replies', len(c), len(r))
 finally: w.terminate()

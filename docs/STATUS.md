@@ -97,6 +97,8 @@ Tried by hand on Arch Linux:
 - Music without a mirror is heard 1 s after its arrival (at most 2 s), because there is no picture
   to follow. A pause and a seek discard what is waiting, and the volume is applied after the wait,
   so neither should be slower for it; the delay of the volume has not been measured.
+  The client is still told 0.25 s (`-al`), as in UxPlay, so a video or lyrics on the phone, with only
+  the sound sent, would be ahead of it; this has to be tried. `-async` synchronises instead.
 - Known problem: with `MALLOC_PERTURB_=165`, stopping a video right after a movement crashes in about
   one of ten cases, inside `iHD_drv_video.so` (`vaEndPicture`). Without it, never in 35 tries.
   Holding the input of the decoder before stopping does not help.
@@ -121,13 +123,14 @@ same, except:
 
 - `GET_PARAMETER volume` tells the volume that the client set. UxPlay always tells 0.
 - After `playlistRemove`, `/playback-info` is empty. UxPlay still describes the removed video.
-- `rate` in `/playback-info` is 1 while the video plays. After a movement UxPlay said 0.
+- `rate` in `/playback-info` is what the client asked for, also while the video loads after `/play`.
+  UxPlay then says 0.
 - UxPlay ends (assertion) if the `uuid` of `/play` has not 36 letters, or with a short line in the
   file of `-reg`. This program goes on.
 
 The files of `-admp` are the same, byte by byte, with AAC-ELD and ALAC, with and without a limit of
-packets. Those of `-vdmp` were not compared; their content is tested (`dumps` in `sessions.rs`). Real
-`-FPSdata` reports have not been seen.
+packets. So are those of `-vdmp` in H.264, and what `-FPSdata` shows, with simulated pictures and a
+simulated report. No report of a real iPhone has been seen.
 
 ## Next step
 

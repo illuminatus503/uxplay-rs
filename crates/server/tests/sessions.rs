@@ -461,7 +461,8 @@ fn dumps() {
         matches!(n, Note::Sound(data, ..) if data[0] == 0x8c).then_some(())
     });
     let read = |name| std::fs::read(folder.join(name)).unwrap();
-    assert_eq!(read("video.h264"), wanted);
+    let video = read("video.h264");
+    assert_eq!(video, wanted);
     assert_eq!(read("sound.1.aac"), [0x8c; 40]);
     std::fs::remove_dir_all(&folder).unwrap();
 }
@@ -564,6 +565,9 @@ fn hls_video() {
     app.control.request("POST", "/rate?value=0.000000");
     assert!(setup.notes.has(|n| *n == Note::Seek(30.5)));
     assert!(setup.notes.has(|n| *n == Note::Rate(0.0)));
+    // At once, although the player has not obeyed yet.
+    let info = app.playback_info().unwrap();
+    assert_eq!(info["rate"].as_real(), Some(0.0));
     let reply = app.control.request("PUT", "/setProperty?actionAtItemEnd");
     assert!(reply.text().contains("errorCode"));
 

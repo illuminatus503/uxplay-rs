@@ -1530,6 +1530,7 @@ impl Session {
             };
             return Response::ok().body(XML_TYPE, fcup::playback_info(&state));
         }
+        let paused = video.paused_at.is_some();
         let state = if video.failed {
             VideoState::Finished
         } else if video.started {
@@ -1539,7 +1540,9 @@ impl Session {
         };
         match state {
             VideoState::Loading => empty(),
-            VideoState::Playing(state) => {
+            VideoState::Playing(mut state) => {
+                // The player needs a moment to obey, and the client would change its button back.
+                state.rate = if paused { 0.0 } else { 1.0 };
                 Response::ok().body(XML_TYPE, fcup::playback_info(&state))
             }
             VideoState::Ended(_) | VideoState::Finished => {

@@ -362,6 +362,23 @@ mod tests {
     }
 
     #[test]
+    fn statistics() {
+        let mut decoder = Decoder::new(&KEY, 1);
+        let mut send = |report: &[u8]| {
+            let mut packet = vec![0; HEADER_LEN];
+            packet[..4].copy_from_slice(&u32::try_from(report.len()).unwrap().to_le_bytes());
+            packet[4] = 5;
+            packet.extend(report);
+            feed(&mut decoder, &packet).unwrap().events
+        };
+        assert_eq!(send(b"report"), [Event::Statistics(b"report".to_vec())]);
+        // With the trailer of a locked screen.
+        let long = [b"report".as_slice(), &[7; 25_000]].concat();
+        assert_eq!(send(&long), [Event::Statistics(b"report".to_vec())]);
+        assert_eq!(send(b""), []);
+    }
+
+    #[test]
     fn stream() {
         let mut decoder = Decoder::new(&KEY, u64::MAX);
         let mut encoder = client::Encoder::new(&KEY, u64::MAX);

@@ -157,15 +157,27 @@ impl Dump {
 
     /// What the client says each second about its own work, a property list.
     pub fn statistics(&self, data: &[u8]) {
-        if !self.statistics {
-            return;
+        if self.statistics {
+            match to_xml(data) {
+                Some(text) => info!("{text}"),
+                None => info!("{} bytes of unknown statistics", data.len()),
+            }
         }
-        let mut text = Vec::new();
-        let written = parse_dictionary(data)
-            .map(|dict| plist::Value::Dictionary(dict).to_writer_xml(&mut text));
-        match written {
-            Some(Ok(())) => info!("{}", String::from_utf8_lossy(&text)),
-            _ => info!("{} bytes of unknown statistics", data.len()),
+    }
+}
+
+fn to_xml(data: &[u8]) -> Option<String> {
+    let mut text = Vec::new();
+    let dict = plist::Value::Dictionary(parse_dictionary(data)?);
+    dict.to_writer_xml(&mut text).ok()?;
+    String::from_utf8(text).ok()
+}
+
+/// The last file of pictures ends as the others.
+impl Drop for Dump {
+    fn drop(&mut self) {
+        if let Some((_, output)) = &self.video {
+            lock(output).write(&START_CODE);
         }
     }
 }
@@ -173,6 +185,15 @@ impl Dump {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use uxplay_protocol::plists;
+
+    #[test]
+    fn statistics() {
+        let report = plists::dictionary([("fps", 30u64.into())]);
+        let text = to_xml(&plists::to_binary(report)).unwrap();
+        assert!(text.contains("<key>fps</key>") && text.contains("<integer>30</integer>"));
+        assert_eq!(to_xml(b"bplist00"), None);
+    }
 
     #[test]
     fn files() {
@@ -211,6 +232,9 @@ mod tests {
         let first = [pictures[0].as_slice(), &START_CODE].concat();
         assert_eq!(read("some.1.h264").unwrap(), first);
         assert_eq!(read("some.2.h264").unwrap(), pictures[2]);
+        drop(some);
+        let last = [pictures[2].as_slice(), &START_CODE].concat();
+        assert_eq!(read("some.2.h264").unwrap(), last);
         // Nothing was asked for.
         Dump::default().video(b"abc", mirror::Codec::H264);
         Dump::default().statistics(b"abc");
