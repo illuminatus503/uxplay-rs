@@ -4,8 +4,20 @@ An AirPlay receiver for Linux: it shows the screen of an iPhone, iPad or Mac, pl
 plays videos that apps like YouTube send. It is a rewrite in Rust of
 [UxPlay](https://github.com/FDH2/UxPlay) 1.74, with the same command line.
 
-Its state, including what has never been tried with a real phone, is in
-[docs/STATUS.md](docs/STATUS.md). The design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+What changes for the user:
+
+- A video does not stop the mirror until it is known to be playable, and the mirror comes back after
+  it if the phone goes on sending it.
+- The quality of a video follows the network, instead of stopping.
+- With `-vsync no`, the delay of the sound goes down again after a bad moment of the network.
+- Damaged data end a connection or a stream, not the program.
+
+| Document | Contents |
+|---|---|
+| [docs/STATUS.md](docs/STATUS.md) | What is tested, what is not, known problems |
+| [docs/DIFFERENCES.md](docs/DIFFERENCES.md) | Every difference from UxPlay |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | The design and its reasons |
+| [tools/README.md](tools/README.md) | Tests by hand |
 
 ## Build
 
@@ -21,6 +33,43 @@ GStreamer elements `x264enc`, `avenc_aac` and `hlssink2`. `ROUNDS=400 cargo test
 
 To run it, GStreamer needs the plugins "base", "good", "bad" and "libav".
 
+## Install
+
+On Arch Linux, from this folder:
+
+    cd dist && makepkg -si
+
+On other systems, after the build:
+
+    sudo install -Dm755 target/release/uxplay-rs /usr/local/bin/uxplay-rs
+
+Then it can be started by hand:
+
+    uxplay-rs -n "Living room" -nh -p 7000 -vs xvimagesink -fs -vsync no -hls
+
+or with the desktop, as a user service. Look first at the options in the file, and at the path of the
+program if it is not in `/usr/bin`:
+
+    mkdir -p ~/.config/systemd/user
+    cp dist/uxplay-rs.service ~/.config/systemd/user/
+    systemctl --user daemon-reload
+    systemctl --user enable --now uxplay-rs
+    journalctl --user -u uxplay-rs -f      # its messages
+
+Without `-hls` there is mirroring and music, but the videos of YouTube are not accepted.
+
+### Firewall
+
+With `-p N`, the ports N, N+1 and N+2 must be open for TCP and UDP, and UDP 5353 for the
+announcement. With `ufw`, `-p 7000` and a home network 192.168.1.0/24:
+
+    sudo ufw allow from 192.168.1.0/24 to any port 7000:7002 proto tcp
+    sudo ufw allow from 192.168.1.0/24 to any port 7000:7002 proto udp
+    sudo ufw allow 5353/udp
+
+An iPhone usually connects through link-local IPv6. If IPv6 is filtered too, repeat the first two
+with `from fe80::/10`.
+
 ## Try it beside UxPlay
 
 Nothing has to be stopped or installed. It needs its own name, device id and ports:
@@ -28,10 +77,8 @@ Nothing has to be stopped or installed. It needs its own name, device id and por
     target/release/uxplay-rs -n "Prueba Rust" -nh -m 02:00:00:00:73:01 -p 7300 \
         -vs xvimagesink -fs -vsync no -hls -custom "AVC:1080;HEVC:0;VP9:0;AV1:0"
 
-With `-p N` the ports N, N+1 and N+2 must be open in the firewall, for TCP and UDP. Ctrl+C ends it.
-`-d` writes more to the terminal: each request of the client, and every 10 s how the network and the
-sound are doing. It contains no names, titles or addresses of videos. Remember that `~/.uxplayrc` is read here too; `-rc FILE` uses
-another file.
+Its ports, here 7300 to 7302, must be open in the firewall. Ctrl+C ends it. Remember that
+`~/.uxplayrc` is read here too; `-rc FILE` uses another file.
 
 Two receivers can run at the same time, but both cannot use the full screen at once.
 
@@ -47,7 +94,21 @@ Two receivers can run at the same time, but both cannot use the full screen at o
 | `-vsync`, `-async` with a delay | In milliseconds, below 1000 |
 | `-pw`, `-pin`, `-key`, `-reg` | As in UxPlay. The files have the same format |
 
-`RUST_LOG` can choose the messages in detail, for example `RUST_LOG=uxplay_server=debug`.
+`-d` writes more: each request of the client, and every 10 s how the network and the sound are
+doing. It contains no names, titles or addresses of videos. `RUST_LOG` can choose the messages in detail, for example `RUST_LOG=uxplay_server=debug`.
+
+## Problems
+
+| What happens | What to look at |
+|---|---|
+| The phone does not see the receiver | Both must be in the same network, not a guest one. UDP 5353 must be open. The program says "announced through Avahi" or "announced without Avahi" when it is ready |
+| The phone sees it and does not connect | The three ports in the firewall, for TCP and UDP, also for IPv6. Use `-p N`, so that they are always the same |
+| It fails with a VPN on the phone | The VPN must allow the local network, or be off |
+| YouTube does not send its video | `-hls` is missing |
+| A web video stays inside the mirror | It is intended: a phone that is mirroring goes on mirroring. Without the mirror, the AirPlay button of the video sends it |
+| A video with DRM (Netflix and others) is black or fails | It does not work, and will not |
+| The phone keeps the receiver chosen after a video | The phone decides it. Choose another output in its AirPlay menu |
+| The sound of a mirror breaks | Look with `-d` at the network. After a stall the margin grows by itself |
 
 ## Raspberry Pi 3B (not tried yet)
 

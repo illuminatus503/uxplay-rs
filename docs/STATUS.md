@@ -3,9 +3,23 @@
 Updated with each commit. "Tested" means automatic tests in this repository, with a simulated
 phone.
 
-With a real iPhone, on a PC with X11 (`xvimagesink`) and PulseAudio on PipeWire: the picture of a
-mirror is fluid. Its sound had breaks. The cause is not known for certain; the margin that depends
-on the network (below) was made for that, and has not been tried with the iPhone yet.
+The differences from UxPlay are in [DIFFERENCES.md](DIFFERENCES.md).
+
+## With a real iPhone
+
+On a PC with Arch Linux, X11 (`xvimagesink`) and PulseAudio on PipeWire, where it is the receiver of
+every day, with `-vsync no`:
+
+- The picture of a mirror is fluid. Its sound had breaks in the first versions. Then an hour of a
+  mirror by Wi-Fi had none. The longest silence of the network was about 0.2 s, and the sound was
+  heard 0.23 s after its arrival. For this reason a mirror begins with this margin; 0.36 s was tried
+  and only made the sound later.
+- YouTube: after a movement the video goes on, and the button of the phone is right.
+- After a video, the iPhone keeps this receiver chosen until its user chooses another one. Closing
+  its connection, and not announcing the receiver for 4 s, did not change that.
+
+Not confirmed yet: how fast YouTube loads and with which quality, upright videos (Shorts), and music
+without a mirror.
 
 ## Done and tested
 
@@ -36,12 +50,8 @@ Tried by hand on Arch Linux:
 - `tools/`: 215 malformed requests without a crash; a download that stops for 12 s gives a pause
   of 2 to 3 s; with 85 % of the needed speed, 31 s of video are seen in 38 s; 24 ends by SIGTERM, the
   slowest in 0.26 s.
-- An hour of a mirror with sound from a real iPhone, by Wi-Fi, with `-vsync no`: no break. The longest
-  silence of the network was about 0.2 s, and the sound was heard 0.23 s after its arrival. For
-  this reason a mirror begins with this margin; 0.36 s was tried and only made the sound later.
 - Stalls of the network with `-vsync no`: `tools/son.py`, and `margin.rs` with simulated time. The
   first stall of more than 0.2 s in a mirror, or 0.5 s in music, is heard; the same again is not.
-
 - The quality of a playlist changing while it plays, with `xvimagesink -fs` in a hidden Xwayland and
   a local network of variable speed (`tools/calidad.py`): 1080 → 360 → 720 → 1080 lines, and 480 →
   240 → 1080. 15 pictures per second of the screen show no black one, the window is the same and
@@ -70,61 +80,13 @@ Tried by hand on Arch Linux:
 - `fairplay_v2`, which UxPlay uses for the Music program of macOS: this project adds no keys.
 - Systems other than Linux.
 
-## Differences from UxPlay
+## Known problems
 
-- A new video does not stop the mirror until it is known to be playable.
-- A mirror that a video replaced comes back if the phone goes on sending it.
-- The playlists of a video contain one family of codecs, the one with the tallest picture.
-- A playlist of a video that the client does not send is left out, if it is not essential.
-- `/stop` from an old session does not stop a newer video.
-- A session without FairPlay (`/fp-setup`) is refused.
-- Lost packets of sound are given up after a time instead of blocking the rest.
-- A sound output that fails is tried again, and the picture goes on.
-- Late pictures are shown, not dropped. If the decoder is more than 300 pictures behind, it
-  continues at the next key frame.
-- All AAC-ELD packets go to the decoder; UxPlay drops those with an unusual first byte.
-- With `-vsync no`, the sound of a mirror is heard 0.23 s after its arrival, and at most
-  0.6 s for some minutes after a stall. In UxPlay it only grows.
-- Music without a mirror is heard 0.5 s after its arrival (at most 2 s), because there is no picture
-  to follow. A pause and a seek discard what is waiting, and the volume is applied after the wait,
-  so neither should be slower for it; the delay of the volume has not been measured.
-  The client is still told 0.25 s (`-al`), as in UxPlay, so a video or lyrics on the phone, with only
-  the sound sent, would be ahead of it; this has to be tried. `-async` synchronises instead.
-- Known problem: with `MALLOC_PERTURB_=165`, stopping a video right after a movement crashes in about
+- With `MALLOC_PERTURB_=165`, stopping a video right after a movement crashes in about
   one of ten cases, inside `iHD_drv_video.so` (`vaEndPicture`). Without it, never in 35 tries.
   Holding the input of the decoder before stopping does not help.
-- After running out of data, a video goes on at 30 % of the buffer, when it grows no more, or with
-  one second of film if the network brings 1.5 times what the film needs. UxPlay waits for 100 %.
-- A video begins to load at its initial position. UxPlay loads the start first and then moves.
-- A movement to less than 0.5 s from where the video is, or the same one again within 2 s, does
-  nothing. In UxPlay it costs another loading.
-- The quality of a video can change while it plays. It begins with the best one, as in UxPlay, or
-  with what the network allowed the last time. UxPlay always stays with the best one, and stops
-  if the network does not allow it.
-- For the limits of `-custom`, the height of an upright video is its short side: 1080x1920 counts as
-  1080. In UxPlay the limit 1080 leaves only 480x854.
-- `-nofreeze` is always on.
 
-## Compared with UxPlay 1.74
+## Next steps
 
-`tools/par.py` sends the same requests to both programs and compares status, headers and body:
-a mirror with sound, music, the `/info` after a Bluetooth beacon, YouTube with an advertisement and a
-video through `/action`, a video from the web, `-pin` with `-reg`, and `-pw`. The replies are the
-same, except:
-
-- `GET_PARAMETER volume` tells the volume that the client set. UxPlay always tells 0.
-- After `playlistRemove`, `/playback-info` is empty. UxPlay still describes the removed video.
-- `rate` in `/playback-info` is what the client asked for, also while the video loads after `/play`.
-  UxPlay then says 0.
-- UxPlay ends (assertion) if the `uuid` of `/play` has not 36 letters, or with a short line in the
-  file of `-reg`. This program goes on.
-
-The files of `-admp` are the same, byte by byte, with AAC-ELD and ALAC, with and without a limit of
-packets. So are those of `-vdmp` in H.264, and what `-FPSdata` shows, with simulated pictures and a
-simulated report. No report of a real iPhone has been seen.
-
-## Next step
-
-Try it with a real iPhone beside UxPlay (README, "Try it beside UxPlay"): mirror, rotate, open a
-web video in full screen, YouTube with advertisements, back to the mirror, close the window, music.
-Then the same on the Raspberry Pi.
+1. Confirm with the iPhone what is missing above.
+2. Try it on a Raspberry Pi (README, "Raspberry Pi 3B").
