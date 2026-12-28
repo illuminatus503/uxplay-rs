@@ -36,20 +36,11 @@ Tried by hand on Arch Linux:
 - `tools/`: 215 malformed requests without a crash; a download that stops for 12 s gives a pause
   of 2 to 3 s; with 85 % of the needed speed, 31 s of video are seen in 38 s; 24 ends by SIGTERM, the
   slowest in 0.26 s.
-- Sound with `-vsync no`, recorded from a PulseAudio sink that nobody hears (`tools/son.py`). One
-  stall of the network at second 8 of 12, three times each; "before" is the version whose margin
-  was always short in a good network:
-
-  | The network stops for | Mirror, before | Mirror, now | Music, before | Music, now |
-  |---|---|---|---|---|
-  | 0 or 200 ms | no break | no break | no break | no break |
-  | 300 ms | 0.13 s of silence | no break | no break | no break |
-  | 500 ms | 0.33 s | 0.19 s | 0.15 s | no break |
-  | 900 ms | 0.69 s | 0.56 s | 0.53 s | no break (once, 6 ms at the start) |
-  | Heard after its arrival | 0.24 s | 0.37 s | 0.36 s | 1.14 s |
-
-  In a mirror, 0.37 s goes down to 0.23 s after 2.5 to 3 minutes without stalls; that descent is
-  only tested in `margin.rs`, with simulated time.
+- An hour of a mirror with sound from a real iPhone, by Wi-Fi, with `-vsync no`: no break. The longest
+  silence of the network was about 0.2 s, and the sound was heard 0.23 s after its arrival. For
+  this reason a mirror begins with this margin; 0.36 s was tried and only made the sound later.
+- Stalls of the network with `-vsync no`: `tools/son.py`, and `margin.rs` with simulated time. The
+  first stall of more than 0.2 s in a mirror, or 0.5 s in music, is heard; the same again is not.
 
 - The quality of a playlist changing while it plays, with `xvimagesink -fs` in a hidden Xwayland and
   a local network of variable speed (`tools/calidad.py`): 1080 → 360 → 720 → 1080 lines, and 480 →
@@ -92,9 +83,9 @@ Tried by hand on Arch Linux:
 - Late pictures are shown, not dropped. If the decoder is more than 300 pictures behind, it
   continues at the next key frame.
 - All AAC-ELD packets go to the decoder; UxPlay drops those with an unusual first byte.
-- With `-vsync no`, the sound of a mirror is heard 0.36 s after its arrival at first, 0.23 s after
-  some minutes of good network, and at most 0.6 s after a stall. In UxPlay it only grows.
-- Music without a mirror is heard 1 s after its arrival (at most 2 s), because there is no picture
+- With `-vsync no`, the sound of a mirror is heard 0.23 s after its arrival, and at most
+  0.6 s for some minutes after a stall. In UxPlay it only grows.
+- Music without a mirror is heard 0.5 s after its arrival (at most 2 s), because there is no picture
   to follow. A pause and a seek discard what is waiting, and the volume is applied after the wait,
   so neither should be slower for it; the delay of the volume has not been measured.
   The client is still told 0.25 s (`-al`), as in UxPlay, so a video or lyrics on the phone, with only

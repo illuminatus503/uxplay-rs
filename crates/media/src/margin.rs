@@ -29,18 +29,18 @@ pub struct Limits {
 }
 
 /// The sound of a mirrored screen. The minimum is measured to be what `UxPlay` has, which depends
-/// on the sink. The start withstands stalls of 300 ms.
+/// on the sink. It also begins with it: in an hour of a real mirror it was enough without a break.
 pub const SCREEN: Limits = Limits {
     min: 230 * MS,
-    start: 360 * MS,
+    start: 230 * MS,
     max: 600 * MS,
     correct_beginning: true,
 };
 
-/// Music. The client itself expects some two seconds. It is better to hear everything.
+/// Music. It is better to hear everything. Not longer, because the volume also changes that late.
 pub const MUSIC: Limits = Limits {
-    min: 1000 * MS,
-    start: 1000 * MS,
+    min: 500 * MS,
+    start: 500 * MS,
     max: 2000 * MS,
     correct_beginning: false,
 };
@@ -328,7 +328,7 @@ mod tests {
         let mut margin = Margin::new(SCREEN);
         let good = |time: f64| (time * 7919.0) as i64 % 40;
         let heard = send(&mut margin, 0.0, 145.0, good);
-        assert!(heard.iter().all(|h| (359..=405).contains(&h.unwrap())));
+        assert!(heard.iter().all(|h| (229..=275).contains(&h.unwrap())));
         // After some minutes it is known to be good.
         let heard = send(&mut margin, 145.0, 260.0, good);
         let steps = heard.windows(2).map(|w| w[0].unwrap() - w[1].unwrap());
@@ -340,16 +340,14 @@ mod tests {
     /// The first stall is not heard either.
     #[test]
     fn the_first_stall() {
-        for (limits, stalls) in [(SCREEN, [200, 340]), (MUSIC, [500, 980])] {
-            for length in stalls {
-                let mut margin = Margin::new(limits);
-                send(&mut margin, 0.0, 120.0, stall(100.0, length));
-                assert_eq!(margin.take_counters(), (0, 0), "{length}");
-            }
+        for (limits, length) in [(SCREEN, 200), (MUSIC, 200), (MUSIC, 480)] {
+            let mut margin = Margin::new(limits);
+            send(&mut margin, 0.0, 120.0, stall(100.0, length));
+            assert_eq!(margin.take_counters(), (0, 0), "{length}");
         }
         // Music never forgets that it has time.
         let mut margin = Margin::new(MUSIC);
-        send(&mut margin, 0.0, 700.0, stall(650.0, 980));
+        send(&mut margin, 0.0, 700.0, stall(650.0, 480));
         assert_eq!(margin.take_counters(), (0, 0));
         assert!(margin.current().abs_diff(MUSIC.min) < 60_000_000);
     }
@@ -405,7 +403,7 @@ mod tests {
         send(&mut margin, 0.0, 5.0, |_| 0);
         let heard = send(&mut margin, 5.0, 10.0, |_| 60_000);
         assert!(heard.iter().filter(|h| h.is_none()).count() <= 11);
-        assert_eq!(heard.last().unwrap().unwrap(), 60_360);
+        assert_eq!(heard.last().unwrap().unwrap(), 60_230);
         // A seek jumps to any time.
         margin.restart();
         let expected = START + SCREEN.start;
@@ -420,7 +418,7 @@ mod tests {
     /// The sound card needs half a second to open.
     #[test]
     fn the_beginning() {
-        for (limits, expected) in [(SCREEN, 360), (MUSIC, 1490)] {
+        for (limits, expected) in [(SCREEN, 230), (MUSIC, 990)] {
             let mut margin = Margin::new(limits);
             let heard = send(&mut margin, 0.0, 2.0, stall(0.0, 500));
             let last = heard.last().unwrap().unwrap();
