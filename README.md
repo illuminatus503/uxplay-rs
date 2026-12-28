@@ -107,7 +107,7 @@ doing. It contains no names, titles or addresses of videos. `RUST_LOG` can choos
 | YouTube does not send its video | `-hls` is missing |
 | A web video stays inside the mirror | It is intended: a phone that is mirroring goes on mirroring. Without the mirror, the AirPlay button of the video sends it |
 | A video with DRM (Netflix and others) is black or fails | It does not work, and will not |
-| The phone keeps the receiver chosen after a video | The phone decides it. Choose another output in its AirPlay menu |
+| The phone keeps the receiver chosen after a video | The phone decides it. This program closes the connection some seconds after the video; to change the choice, use the AirPlay menu of the phone |
 | The sound of a mirror breaks | Look with `-d` at the network. After a stall the margin grows by itself |
 
 ## Raspberry Pi 3B (not tried yet)

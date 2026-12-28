@@ -15,8 +15,10 @@ every day, with `-vsync no`:
   heard 0.23 s after its arrival. For this reason a mirror begins with this margin; 0.36 s was tried
   and only made the sound later.
 - YouTube: after a movement the video goes on, and the button of the phone is right.
-- After a video, the iPhone keeps this receiver chosen until its user chooses another one. Closing
-  its connection, and not announcing the receiver for 4 s, did not change that.
+- After a video, the iPhone keeps this receiver chosen until its user chooses another one. This
+  program closes the connection of the phone after 4 s, so that its sound does not stay here, but
+  that does not change the choice. Not announcing the receiver for 4 s did not either, and was
+  removed.
 
 Not confirmed yet: how fast YouTube loads and with which quality, upright videos (Shorts), and music
 without a mirror.

@@ -146,6 +146,22 @@ this same server. Two repairs happen on the way:
 - YouTube's segments begin with arbitrary MPEG-TS continuity counters. `tsdemux` takes that for a
   loss and drops key frames, so the counters are renumbered before it.
 
+The phone follows its video through events on the reversed connection. `session.rs` sends them one at
+a time, and waits up to 3 s for the answer to each. What it does was learnt from a real iPhone:
+
+- To move a video that plays, the phone pauses it, asks for the position with `/scrub`, and pauses it
+  again. A position within 1 s of the first pause, and a pause within 0.8 s of the position, belong
+  to the movement: the video goes on. After a longer pause it is moved and stays paused.
+- The button of the phone can change by itself, so the phone is told every 2 s whether the video
+  plays or is paused.
+- When a video has played to its end, the phone gets the events for the end, and then begins the next
+  one. `playlistInsert` during a video keeps the new one for later. A playlist that the phone could
+  not get is asked for up to three times more.
+- After a video the phone often stays connected and sends all its sound here. Its connection is
+  closed 4 s after it stops the video, or 15 s after the video played to its end, if there is no
+  other video and no mirroring. A video whose app has gone while the phone stays connected ends
+  after 4 s too.
+
 The waits of a video were measured with `tools/carga.py`. Most of them come from downloading the same
 thing twice or too much, so:
 

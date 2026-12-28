@@ -22,6 +22,8 @@ Compared with UxPlay 1.74. The options that differ are in the [README](../README
   so neither should be slower for it; the delay of the volume has not been measured.
   The client is still told 0.25 s (`-al`), as in UxPlay, so a video or lyrics on the phone, with only
   the sound sent, would be ahead of it; this has to be tried. `-async` synchronises instead.
+- `playlistInsert` works: it begins the video, or keeps it until the current one ends. UxPlay does not
+  implement it.
 - After running out of data, a video goes on at 30 % of the buffer, when it grows no more, or with
   one second of film if the network brings 1.5 times what the film needs. UxPlay waits for 100 %.
 - A video begins to load at its initial position. UxPlay loads the start first and then moves.
