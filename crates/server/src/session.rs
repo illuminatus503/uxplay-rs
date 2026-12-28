@@ -161,7 +161,17 @@ struct Streams {
     clock: Arc<SyncClock>,
     mirror: Option<Mirror>,
     audio: Option<Audio>,
+    /// What the client said about its music before the sound.
+    early: Vec<About>,
     _timing: Option<Timing>,
+}
+
+/// Something that is told about the music.
+enum About {
+    /// Start, position and end, in RTP time.
+    Progress(u32, u32, u32),
+    Artwork(Vec<u8>),
+    Track(dmap::Track),
 }
 
 struct Video {
@@ -501,7 +511,10 @@ impl Session {
                     }
                     match kind {
                         Kind::Local => return Some(self.local(request)),
+                        // An iPhone also sends RTSP requests, without CSeq, on its connections
+                        // for videos: it pairs each one.
                         Kind::Raop => self.rtsp(id, request),
+                        _ if request.protocol == Protocol::Rtsp => self.rtsp(id, request),
                         _ => self.airplay(id, request),
                     }
                 }
@@ -518,7 +531,7 @@ impl Session {
         let mut response = response.header("Server", &format!("AirTunes/{SOURCE_VERSION}"));
         if let Some(cseq) = cseq {
             response = response.header("CSeq", cseq);
-            if request.method != "RECORD" {
+            if request.method != "RECORD" && response.status == 200 {
                 response = response.header("Audio-Jack-Status", "connected; type=digital");
             }
         }
@@ -644,8 +657,13 @@ impl Session {
             }
             "FLUSH" => {
                 let streams = self.peers.get(&id).and_then(|p| p.streams.as_ref());
+                // "seq=1234;rtptime=5678"
+                let next = request.header("RTP-Info").and_then(|info| {
+                    let sequence = info.strip_prefix("seq=")?.split(';').next()?;
+                    sequence.trim().parse().ok()
+                });
                 if let Some(audio) = streams.and_then(|s| s.audio.as_ref()) {
-                    audio.flush();
+                    audio.flush(next);
                 }
                 Response::ok()
             }
@@ -667,14 +685,19 @@ impl Session {
             return match wanted {
                 Some("txtAirPlay") => self.record(Record::AirPlay),
                 Some("txtRAOP") => self.record(Record::Raop),
-                _ => Response::ok(),
+                _ => binary(plist::Dictionary::new()),
             };
         }
-        if request.target.contains("txtAirPlay") {
-            return self.record(Record::AirPlay);
-        }
-        if request.target.contains("txtRAOP") {
-            return self.record(Record::Raop);
+        if request.header("CSeq").is_none() {
+            // "/info?txtAirPlay?txtRAOP", after a Bluetooth beacon.
+            let mut records = Vec::new();
+            for (name, record) in [("txtAirPlay", Record::AirPlay), ("txtRAOP", Record::Raop)] {
+                if request.target.contains(name) {
+                    records.push(record);
+                }
+            }
+            let body = info::beacon(&self.config.receiver, &records);
+            return Response::ok().body(BINARY_TYPE, body);
         }
         let mirroring = self.peers.get(&id).is_some_and(|peer| peer.mirroring);
         debug!(
@@ -735,7 +758,9 @@ impl Session {
                     if with_pin && !known {
                         peer.pairing.reset_verify();
                         info!("a client that is not registered must type the PIN");
-                        return status(470, "Client Authentication Failure").disconnect();
+                        // An answer without a key, as that of UxPlay: the client goes on with
+                        // `/pair-pin-start` on this same connection.
+                        return Response::ok();
                     }
                     return Response::ok().body(kind, reply);
                 }
@@ -989,6 +1014,7 @@ impl Session {
             clock,
             mirror: None,
             audio: None,
+            early: Vec::new(),
             _timing: timing,
         });
         Ok(timing_port)
@@ -1068,7 +1094,11 @@ impl Session {
             ("type", 96u64.into()),
         ]);
         streams.audio = Some(audio);
+        let early = std::mem::take(&mut streams.early);
         self.player.set_volume(self.volume);
+        for about in early {
+            self.describe(about);
+        }
         Ok(reply)
     }
 
@@ -1129,8 +1159,7 @@ impl Session {
         let Some(kind) = request.header("Content-Type") else {
             return status(451, "Parameter not understood");
         };
-        let streams = self.peers.get(&id).and_then(|p| p.streams.as_ref());
-        let has_audio = streams.is_some_and(|s| s.audio.is_some());
+        let mut about = Vec::new();
         match kind {
             "text/parameters" => {
                 let text = String::from_utf8_lossy(&request.body);
@@ -1146,29 +1175,51 @@ impl Session {
                                 self.set_volume(volume);
                             }
                         }
-                        "progress" if has_audio => {
+                        "progress" => {
                             let mut times = value.trim().split('/').map(str::parse);
                             if let (Some(Ok(start)), Some(Ok(current)), Some(Ok(end))) =
                                 (times.next(), times.next(), times.next())
                             {
-                                self.player.progress(start, current, end);
+                                about.push(About::Progress(start, current, end));
                             }
                         }
                         _ => debug!("unknown parameter {name}"),
                     }
                 }
             }
-            "image/jpeg" | "image/png" if has_audio => {
-                self.player.artwork(Some(request.body.clone()));
-            }
-            "application/x-dmap-tagged" if has_audio => {
-                if let Some(track) = dmap::parse(&request.body) {
-                    self.player.metadata(track);
-                }
+            "image/jpeg" | "image/png" => about.push(About::Artwork(request.body.clone())),
+            "application/x-dmap-tagged" => {
+                about.extend(dmap::parse(&request.body).map(About::Track));
             }
             _ => {}
         }
+        let streams = self.peers.get_mut(&id).and_then(|p| p.streams.as_mut());
+        let Some(streams) = streams else {
+            return Response::ok();
+        };
+        if streams.audio.is_some() {
+            for new in about {
+                self.describe(new);
+            }
+            return Response::ok();
+        }
+        // The client chose the music before it plays: only the last of each kind counts.
+        for new in about {
+            let kind = std::mem::discriminant(&new);
+            streams
+                .early
+                .retain(|old| std::mem::discriminant(old) != kind);
+            streams.early.push(new);
+        }
         Response::ok()
+    }
+
+    fn describe(&self, about: About) {
+        match about {
+            About::Progress(start, now, end) => self.player.progress(start, now, end),
+            About::Artwork(image) => self.player.artwork(Some(image)),
+            About::Track(track) => self.player.metadata(track),
+        }
     }
 
     fn set_volume(&mut self, volume: f64) {
@@ -1438,12 +1489,6 @@ impl Session {
                 }
             }
             ("POST", "/fp-setup2") => status(421, "Misdirected Request"),
-            // An iPhone also pairs each connection for videos, with RTSP requests without CSeq.
-            // Without this it shows an error, and never asks for the video.
-            ("POST", "/pair-setup") => self.pair_setup(id, request),
-            ("POST", "/pair-verify") => self.pair_verify(id, request),
-            ("POST", "/pair-pin-start") => self.pin_start(),
-            ("POST", "/pair-setup-pin") => self.pin_setup(id, request),
             _ => unknown(request),
         }
     }

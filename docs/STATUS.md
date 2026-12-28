@@ -75,8 +75,8 @@ Tried by hand on Arch Linux:
 ## Not available
 
 - `-mp4` (recording) gives an error. This is a decision: the user of this version does not need it.
-- `-vdmp`, `-admp` (dumps), `-FPSdata`, `-p2p` (macOS): they give an error.
-- `fairplay_v2`, which UxPlay uses for the Music program of macOS.
+- `-p2p` gives an error. UxPlay also refuses it on Linux: it needs the Bonjour of macOS.
+- `fairplay_v2`, which UxPlay uses for the Music program of macOS: this project adds no keys.
 - Systems other than Linux.
 
 ## Differences from UxPlay
@@ -111,6 +111,22 @@ Tried by hand on Arch Linux:
 - For the limits of `-custom`, the height of an upright video is its short side: 1080x1920 counts as
   1080. In UxPlay the limit 1080 leaves only 480x854.
 - `-nofreeze` is always on.
+
+## Compared with UxPlay 1.74
+
+`tools/par.py` sends the same requests to both programs and compares status, headers and body:
+a mirror with sound, music, the `/info` after a Bluetooth beacon, YouTube with an advertisement and a
+video through `/action`, a video from the web, `-pin` with `-reg`, and `-pw`. The replies are the
+same, except:
+
+- `GET_PARAMETER volume` tells the volume that the client set. UxPlay always tells 0.
+- After `playlistRemove`, `/playback-info` is empty. UxPlay still describes the removed video.
+- `rate` in `/playback-info` is 1 while the video plays. After a movement UxPlay said 0.
+- UxPlay ends (assertion) if the `uuid` of `/play` has not 36 letters, or with a short line in the
+  file of `-reg`. This program goes on.
+
+The files of `-vdmp` and `-admp` were not compared with those of UxPlay; their content is tested
+(`dumps` in `sessions.rs`). Real `-FPSdata` reports have not been seen.
 
 ## Next step
 

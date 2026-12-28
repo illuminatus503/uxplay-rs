@@ -466,6 +466,45 @@ fn dumps() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// The client may describe the music before it sends the sound.
+#[test]
+fn music_described_early() {
+    let setup = open(false);
+    let mut phone = Phone::connect(setup.address, Pairing::None, false);
+    let control = &mut phone.control;
+    for size in [10, 20] {
+        control.post("SET_PARAMETER", "*", "image/png", vec![1; size]);
+    }
+    assert!(!setup.notes.has(|n| matches!(n, Note::Artwork(_))));
+    let _speaker = phone.start_audio(2);
+    assert!(setup.notes.has(|n| *n == Note::Artwork(Some(20))));
+    assert!(!setup.notes.has(|n| *n == Note::Artwork(Some(10))));
+}
+
+/// Packets from before a flush can arrive after it.
+#[test]
+fn flush_with_a_sequence_number() {
+    let setup = open(false);
+    let mut phone = Phone::connect(setup.address, Pairing::None, false);
+    let speaker = phone.start_audio(2);
+    speaker.sync(0, uptime());
+    speaker.packet(10, 3520, &[1; 40]);
+    setup.notes.wait("sound", |n| {
+        matches!(n, Note::Sound(data, ..) if data[0] == 1).then_some(())
+    });
+    let control = &mut phone.control;
+    control.raw(b"FLUSH * RTSP/1.0\r\nCSeq: 90\r\nRTP-Info: seq=50;rtptime=17600\r\n\r\n");
+    assert_eq!(control.reply().unwrap().status, 200);
+    std::thread::sleep(Duration::from_millis(100));
+    speaker.packet(11, 3872, &[2; 40]);
+    speaker.packet(50, 17600, &[3; 40]);
+    setup.notes.wait("sound", |n| {
+        matches!(n, Note::Sound(data, ..) if data[0] == 3).then_some(())
+    });
+    let old = |n: &Note| matches!(n, Note::Sound(data, ..) if data[0] == 2);
+    assert!(!setup.notes.has(old));
+}
+
 fn playlists() -> HashMap<String, String> {
     let master = "#EXTM3U\n\
         #EXT-X-STREAM-INF:CODECS=\"avc1.4D401F\",RESOLUTION=1280x720\nmlhls://localhost/a.m3u8\n\
@@ -811,7 +850,45 @@ fn pin() {
     let first = pairing::client::Client::new([0x66; 32]).first_message();
     let octets = "application/octet-stream";
     let reply = phone.control.post("POST", "/pair-verify", octets, first);
-    assert_eq!(reply.status, 470);
+    // An answer without a key, and the client goes on with the PIN on this connection.
+    assert_eq!((reply.status, reply.body.len()), (200, 0));
+    assert_eq!(phone.control.request("POST", "/pair-pin-start").status, 200);
+    assert_eq!(phone.setup(None, true).status, 401);
+}
+
+/// A client that found us through a Bluetooth beacon knows nothing else, and sends no `CSeq`.
+#[test]
+fn after_a_beacon() {
+    let setup = open(true);
+    let mut control = Connection::open(setup.address);
+    control.raw(b"GET /info?txtAirPlay?txtRAOP RTSP/1.0\r\n\r\n");
+    let info = control.reply().unwrap().plist();
+    for key in [
+        "txtAirPlay",
+        "txtRAOP",
+        "deviceID",
+        "pk",
+        "features",
+        "name",
+    ] {
+        assert!(info.contains_key(key), "{key}");
+    }
+    assert!(!info.contains_key("displays"));
+}
+
+/// The protocol of a request says what it is, not its connection: an iPhone sends RTSP requests
+/// on its connections for videos.
+#[test]
+fn rtsp_on_a_connection_for_videos() {
+    let setup = open(true);
+    let mut app = Connection::open(setup.address);
+    for (request, body) in [("GET /info", true), ("POST /feedback", false)] {
+        app.raw(format!("{request} RTSP/1.0\r\nX-Apple-Session-ID: s1\r\n\r\n").as_bytes());
+        let reply = app.reply().unwrap();
+        assert_eq!((reply.status, !reply.body.is_empty()), (200, body));
+    }
+    app.raw(b"OPTIONS * RTSP/1.0\r\nX-Apple-Session-ID: s1\r\n\r\n");
+    assert!(app.reply().unwrap().header("Public").is_some());
 }
 
 /// Garbage on every socket. The server must still work afterwards.

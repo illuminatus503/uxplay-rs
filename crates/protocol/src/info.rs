@@ -27,11 +27,41 @@ pub enum Record {
 
 /// Body with only one DNS-SD record.
 pub fn record(receiver: &Receiver, record: Record) -> Vec<u8> {
+    to_binary(dictionary([record_item(receiver, record)]))
+}
+
+fn record_item(receiver: &Receiver, record: Record) -> (&'static str, Value) {
     let (key, txt) = match record {
         Record::AirPlay => ("txtAirPlay", receiver.airplay_txt()),
         Record::Raop => ("txtRAOP", receiver.raop_txt()),
     };
-    to_binary(dictionary([(key, Value::Data(encode_txt(&txt)))]))
+    (key, Value::Data(encode_txt(&txt)))
+}
+
+/// For a client that found us through a Bluetooth beacon, and knows nothing else.
+pub fn beacon(receiver: &Receiver, records: &[Record]) -> Vec<u8> {
+    let mut all = identity(receiver, receiver.features.0);
+    all.extend(records.iter().map(|r| record_item(receiver, *r)));
+    to_binary(dictionary(all))
+}
+
+/// What we are.
+fn identity(receiver: &Receiver, features: u64) -> Vec<(&'static str, Value)> {
+    let id = receiver.device_id.to_string();
+    vec![
+        ("deviceID", id.clone().into()),
+        ("macAddress", id.into()),
+        ("pk", Value::Data(receiver.public_key.to_vec())),
+        ("features", features.into()),
+        ("name", receiver.name.clone().into()),
+        ("pi", PUBLIC_ID.into()),
+        ("vv", 2u64.into()),
+        ("statusFlags", 68u64.into()),
+        ("keepAliveLowPower", true.into()),
+        ("sourceVersion", SOURCE_VERSION.into()),
+        ("keepAliveSendStatsAsBody", true.into()),
+        ("model", MODEL.into()),
+    ]
 }
 
 /// Body of `GET /info`. `volume` is in the client's units (-30 to 0 dB). In a connection that
@@ -42,7 +72,6 @@ pub fn info(receiver: &Receiver, display: &Display, volume: f64, mirroring: bool
     } else {
         receiver.features
     };
-    let id = receiver.device_id.to_string();
     let uint = |n: u64| Value::from(n);
     let latency = |kind| {
         Value::Dictionary(dictionary([
@@ -78,19 +107,8 @@ pub fn info(receiver: &Receiver, display: &Display, volume: f64, mirroring: bool
         ("overscanned", display.overscanned.into()),
         ("features", uint(14)),
     ]));
-    to_binary(dictionary([
-        ("deviceID", id.clone().into()),
-        ("macAddress", id.into()),
-        ("pk", Value::Data(receiver.public_key.to_vec())),
-        ("features", uint(features.0)),
-        ("name", receiver.name.clone().into()),
-        ("pi", PUBLIC_ID.into()),
-        ("vv", uint(2)),
-        ("statusFlags", uint(68)),
-        ("keepAliveLowPower", true.into()),
-        ("sourceVersion", SOURCE_VERSION.into()),
-        ("keepAliveSendStatsAsBody", true.into()),
-        ("model", MODEL.into()),
+    let mut all = identity(receiver, features.0);
+    all.extend([
         ("initialVolume", Value::Real(volume)),
         (
             "audioLatencies",
@@ -98,7 +116,8 @@ pub fn info(receiver: &Receiver, display: &Display, volume: f64, mirroring: bool
         ),
         ("audioFormats", Value::Array(vec![format(100), format(101)])),
         ("displays", Value::Array(vec![screen])),
-    ]))
+    ]);
+    to_binary(dictionary(all))
 }
 
 /// Body of `GET /server-info`.

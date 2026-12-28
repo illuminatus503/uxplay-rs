@@ -317,10 +317,12 @@ impl Receiver {
         Some((first, u16::try_from(count).ok()?))
     }
 
-    /// Discards everything, for a seek or a pause of the music.
-    pub fn flush(&mut self) {
+    /// Discards everything, for a seek or a pause of the music. The stream goes on with the packet
+    /// `next`, or with any if the client does not say it.
+    pub fn flush(&mut self, next: Option<u16>) {
         self.queue.clear();
-        self.first = None;
+        self.first = next;
+        self.given_up = None;
         self.gap_since = None;
         self.lost = true;
     }
@@ -485,7 +487,7 @@ mod tests {
         receiver.data(&packet(5000));
         assert_eq!(drain(&mut receiver, 0), [5000]);
         receiver.data(&packet(5001));
-        receiver.flush();
+        receiver.flush(None);
         receiver.data(&packet(20));
         assert_eq!(drain(&mut receiver, 0), [20]);
 

@@ -3,12 +3,13 @@
 
 use crate::clock::{SyncClock, now};
 use crate::dump::Dump;
+use crate::lock;
 use crate::player::{AudioFeed, AudioFormat, Frame, Id, Player, Sound, VideoFeed};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::io::{self, ErrorKind, Read};
 use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use tracing::{debug, info, warn};
@@ -335,7 +336,7 @@ pub struct Audio {
     data_port: u16,
     control_port: u16,
     player: Arc<dyn Player>,
-    flush: Arc<AtomicBool>,
+    flush: Arc<Flush>,
     worker: Option<Worker>,
 }
 
@@ -364,7 +365,7 @@ impl Audio {
         let _ = socket2::SockRef::from(&data).set_recv_buffer_size(1 << 20);
         data.set_nonblocking(true)?;
         control.set_nonblocking(true)?;
-        let flush = Arc::new(AtomicBool::new(false));
+        let flush = Arc::new(Flush::default());
         let can_resend = setup.client.port() != 0;
         let mut receiver = AudioReceiver {
             id,
@@ -406,9 +407,10 @@ impl Audio {
         self.control_port
     }
 
-    /// Discards the sound that has not been played yet.
-    pub fn flush(&self) {
-        self.flush.store(true, Ordering::Relaxed);
+    /// Discards the sound that has not been played yet. What comes next begins with the packet
+    /// `next`, if the client says it: older ones may still be on their way.
+    pub fn flush(&self, next: Option<u16>) {
+        *lock(&self.flush) = Some(next);
         self.player.flush_audio(self.id);
     }
 }
@@ -420,6 +422,9 @@ impl Drop for Audio {
         self.player.close_stream(self.id);
     }
 }
+
+/// The client wants to discard the sound before a packet, or all of it.
+type Flush = Mutex<Option<Option<u16>>>;
 
 struct AudioReceiver {
     id: Id,
@@ -435,7 +440,7 @@ struct AudioReceiver {
     retry_at: u64,
     /// Doubled each time, because a sound card that fails once usually fails again.
     retry_after: u64,
-    flush: Arc<AtomicBool>,
+    flush: Arc<Flush>,
     report: Report,
 }
 
@@ -491,8 +496,9 @@ impl AudioReceiver {
                 Ok(_) | Err(rustix::io::Errno::INTR) => {}
                 Err(error) => return Err(error.into()),
             }
-            if self.flush.swap(false, Ordering::Relaxed) {
-                self.packets.flush();
+            let flush = lock(&self.flush).take();
+            if let Some(next) = flush {
+                self.packets.flush(next);
             }
             if now().saturating_sub(self.report.since) >= Report::INTERVAL {
                 self.tell();

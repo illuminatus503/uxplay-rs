@@ -180,7 +180,7 @@ pub fn string<'a>(dict: &'a Dictionary, key: &str) -> Option<&'a str> {
     dict.get(key)?.as_string()
 }
 
-pub fn dictionary<const N: usize>(items: [(&str, Value); N]) -> Dictionary {
+pub fn dictionary<'a>(items: impl IntoIterator<Item = (&'a str, Value)>) -> Dictionary {
     items
         .into_iter()
         .map(|(key, value)| (key.to_owned(), value))
