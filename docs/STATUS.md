@@ -125,8 +125,9 @@ same, except:
 - UxPlay ends (assertion) if the `uuid` of `/play` has not 36 letters, or with a short line in the
   file of `-reg`. This program goes on.
 
-The files of `-vdmp` and `-admp` were not compared with those of UxPlay; their content is tested
-(`dumps` in `sessions.rs`). Real `-FPSdata` reports have not been seen.
+The files of `-admp` are the same, byte by byte, with AAC-ELD and ALAC, with and without a limit of
+packets. Those of `-vdmp` were not compared; their content is tested (`dumps` in `sessions.rs`). Real
+`-FPSdata` reports have not been seen.
 
 ## Next step
 
