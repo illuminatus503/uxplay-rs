@@ -144,6 +144,7 @@ pub fn start(change: impl FnOnce(&mut Options)) -> Setup {
         },
         timeout: Some(Duration::from_secs(15)),
         volume: 0.0,
+        dump: Arc::default(),
     };
     let as_player: Arc<dyn uxplay_server::player::Player> = player.clone();
     let server = Server::start(config, &[local], port, as_player, Arc::new(Anyone)).unwrap();

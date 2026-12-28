@@ -5,6 +5,7 @@ use std::time::Duration;
 use uxplay_media::{Options as Media, VolumeRange};
 use uxplay_protocol::hls::CodecLimits;
 use uxplay_protocol::service::DeviceId;
+use uxplay_server::dump::Target;
 use uxplay_server::session::Auth;
 
 pub const HELP: &str = "\
@@ -54,6 +55,11 @@ Sound
   -md FILE         write the description of the music to a file
   -dacp [FILE]     write the data for remote control to a file (default: ~/.uxplay.dacp)
   -artp PIPELINE   send the sound on instead of playing it
+To study what a client sends
+  -vdmp [N] [FILE] write the pictures of the mirror to FILE.h264 (default: videodump); with N, a
+                   new FILE.1.h264, FILE.2.h264... for each change of format, of N pictures
+  -admp [N] [FILE] write the sound to FILE.1.aac or .alac (default: audiodump), at most N packets
+  -FPSdata         show what the client says about its own work
 YouTube and other videos
   -hls [2|3]       accept videos, and the version of playbin that plays them
   -custom LIMITS   greatest height for each codec, like \"AVC:1080;HEVC:0;VP9:0;AV1:0\"
@@ -65,7 +71,7 @@ Other
   -d [1]           debug messages (1: fewer)
   -v, -h           version, this help
 
-Not supported: -mp4 -vdmp -admp -FPSdata -p2p
+Not supported: -mp4; and -p2p, which only exists on macOS
 ";
 
 /// Everything that can be configured.
@@ -104,6 +110,9 @@ pub struct Settings {
     pub languages: Vec<String>,
     pub subtitles: Vec<String>,
     pub log: Log,
+    pub video_dump: Option<Target>,
+    pub audio_dump: Option<Target>,
+    pub statistics: bool,
     pub media: Media,
 }
 
@@ -190,6 +199,9 @@ impl Default for Settings {
             languages: Vec::new(),
             subtitles: Vec::new(),
             log: Log::Info,
+            video_dump: None,
+            audio_dump: None,
+            statistics: false,
             media: Media::default(),
         }
     }
@@ -227,6 +239,16 @@ impl<'a> Args<'a> {
         let value = parse(self.rest.as_slice().first()?)?;
         self.rest.next();
         Some(value)
+    }
+
+    /// `[N] [FILE]`
+    fn dump(&mut self, option: &str, usual: &str) -> Result<Target, String> {
+        let limit = self.number(|text| text.parse::<u32>().ok());
+        if limit == Some(0) {
+            return Err(format!("option {option} needs a number above 0"));
+        }
+        let name = self.optional().unwrap_or(usual).into();
+        Ok(Target { name, limit })
     }
 
     /// Whether the option is switched on: "no" after it switches it off.
@@ -461,7 +483,11 @@ impl Settings {
                     Some(other) => return Err(invalid(other, "1 or nothing")),
                 };
             }
-            "-mp4" | "-vdmp" | "-admp" | "-FPSdata" | "-p2p" => {
+            "-vdmp" => self.video_dump = Some(args.dump(option, "videodump")?),
+            "-admp" => self.audio_dump = Some(args.dump(option, "audiodump")?),
+            "-FPSdata" => self.statistics = true,
+            "-p2p" => return Err("option -p2p only exists on macOS, also in UxPlay".into()),
+            "-mp4" => {
                 return Err(format!(
                     "option {option} of UxPlay is not available in this version"
                 ));
@@ -722,6 +748,14 @@ mod tests {
             (Some((1280, 720)), 30)
         );
         assert_eq!(settings.media.audio_sink, None);
+        let settings = run(&["-vdmp", "20", "a", "-admp", "-FPSdata"]).unwrap();
+        let target = |name: &str, limit| {
+            let name = name.into();
+            Some(Target { name, limit })
+        };
+        assert_eq!(settings.video_dump, target("a", Some(20)));
+        assert_eq!(settings.audio_dump, target("audiodump", None));
+        assert!(settings.statistics);
     }
 
     /// Nothing is accepted and then ignored.
@@ -729,8 +763,8 @@ mod tests {
     fn errors() {
         let bad: &[&[&str]] = &[
             &["-mp4"],
-            &["-FPSdata"],
-            &["-vdmp"],
+            &["-p2p"],
+            &["-vdmp", "0", "x"],
             &["-unknown"],
             &["name"],
             &["-n"],

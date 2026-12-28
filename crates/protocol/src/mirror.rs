@@ -30,6 +30,8 @@ pub enum Event {
     Format { codec: Codec, geometry: Geometry },
     /// The client's screen went to sleep, or woke up.
     Paused(bool),
+    /// What the client says each second about its own work: a property list.
+    Statistics(Vec<u8>),
     /// One access unit, in Annex B format.
     Frame {
         data: Vec<u8>,
@@ -136,7 +138,8 @@ impl Decoder {
         match header.kind() {
             0 => Ok(self.frame(header, payload)),
             1 => self.parameters(header, &payload),
-            // 2 is a heartbeat and 5 a statistics report.
+            5 => Ok(statistics(payload)),
+            // 2 is a heartbeat.
             _ => Ok(Output::default()),
         }
     }
@@ -204,6 +207,23 @@ impl Decoder {
         let geometry = header.geometry();
         output.events.push(Event::Format { codec, geometry });
         Ok(output)
+    }
+}
+
+/// While the screen of the client is locked, its report has a trailer that is always the same.
+fn statistics(mut payload: Vec<u8>) -> Output {
+    const TRAILER: usize = 25_000;
+    if payload.len() > TRAILER {
+        payload.truncate(payload.len() - TRAILER);
+    }
+    let events = if payload.is_empty() {
+        Vec::new()
+    } else {
+        vec![Event::Statistics(payload)]
+    };
+    Output {
+        events,
+        dropped: None,
     }
 }
 

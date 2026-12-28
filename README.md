@@ -41,7 +41,7 @@ Two receivers can run at the same time, but both cannot use the full screen at o
 
 | Option | Difference |
 |---|---|
-| `-mp4`, `-vdmp`, `-admp`, `-FPSdata`, `-p2p` | Not available: they give an error |
+| `-mp4`, `-p2p` | Not available: they give an error. UxPlay has `-p2p` only on macOS |
 | `-nofreeze` | Accepted. It is always so: a lost client never leaves its last picture |
 | `-fs` | With `ximagesink` and `xvimagesink`, the program makes the window. For a Wayland sink it sets the property of the sink |
 | `-vsync`, `-async` with a delay | In milliseconds, below 1000 |

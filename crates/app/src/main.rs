@@ -20,6 +20,7 @@ use uxplay_protocol::hls::{CodecLimits, Languages};
 use uxplay_protocol::info::Display;
 use uxplay_protocol::service::{Access, Features, Receiver};
 use uxplay_server::Server;
+use uxplay_server::dump::Dump;
 use uxplay_server::session::{Auth, Config, StreamPorts};
 
 /// Longest time for ending in an orderly way.
@@ -154,6 +155,13 @@ fn server_config(settings: &Settings, name: &str) -> Result<Config, String> {
         subtitles: settings.subtitles.clone(),
         system: cli::system_languages(|name| std::env::var(name).ok()),
     };
+    let dump = Dump::new(
+        settings.video_dump.clone(),
+        settings.audio_dump.clone(),
+        settings.statistics,
+    );
+    dump.check()
+        .map_err(|(name, error)| format!("cannot write {}: {error}", name.display()))?;
     let ([mirror, ..], [timing, audio_control, audio_data]) = (settings.tcp, settings.udp);
     Ok(Config {
         receiver: Receiver {
@@ -186,6 +194,7 @@ fn server_config(settings: &Settings, name: &str) -> Result<Config, String> {
         },
         timeout: settings.timeout,
         volume: settings.volume,
+        dump: Arc::new(dump),
     })
 }
 

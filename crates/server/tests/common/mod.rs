@@ -217,6 +217,7 @@ pub fn config(hls: bool, auth: Auth) -> Config {
         ports: StreamPorts::default(),
         timeout: Some(Duration::from_secs(15)),
         volume: 0.0,
+        dump: Arc::default(),
     }
 }
 

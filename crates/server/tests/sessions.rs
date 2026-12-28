@@ -14,6 +14,7 @@ use uxplay_protocol::fcup::Playback;
 use uxplay_protocol::http::{Buffer, Protocol, Request};
 use uxplay_protocol::plists::{dictionary, to_binary};
 use uxplay_server::clock;
+use uxplay_server::dump::{Dump, Target};
 use uxplay_server::player::{Id, VideoState};
 use uxplay_server::session::{Auth, Link, Session};
 use uxplay_testclient::{BINARY, Connection, MASTER, Pairing, Phone, VideoApp, pair, uptime};
@@ -427,6 +428,42 @@ fn music_controls() {
     setup
         .notes
         .wait("end", |n| (*n == Note::RemoteControl(None)).then_some(()));
+}
+
+/// `-vdmp` and `-admp`: the files have what the client sent, without its encryption.
+#[test]
+fn dumps() {
+    let folder = std::env::temp_dir().join(format!("uxplay-rs-dumps-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let target = |name| {
+        let name = folder.join(name);
+        Some(Target { name, limit: None })
+    };
+    let mut config = config(false, Auth::Open);
+    config.dump = Arc::new(Dump::new(target("video"), target("sound"), true));
+    let setup = start(config);
+    let mut phone = Phone::connect(setup.address, Pairing::None, true);
+    let mut screen = phone.start_mirror();
+    let speaker = phone.start_audio(8);
+    let time = uptime();
+    // A report that is not a property list.
+    let mut report = vec![0; 128 + 4];
+    report[0] = 4;
+    report[4] = 5;
+    screen.raw(&report);
+    screen.parameters(SPS, PPS, time);
+    screen.frame(&[b"\x65picture"], time);
+    let wanted = b"\0\0\0\x01\x67sps\0\0\0\x01\x68pps\0\0\0\x01\x65picture";
+    shown(&setup, wanted);
+    speaker.sync(0, time);
+    speaker.packet(10, 0, &[0x8c; 40]);
+    setup.notes.wait("sound", |n| {
+        matches!(n, Note::Sound(data, ..) if data[0] == 0x8c).then_some(())
+    });
+    let read = |name| std::fs::read(folder.join(name)).unwrap();
+    assert_eq!(read("video.h264"), wanted);
+    assert_eq!(read("sound.1.aac"), [0x8c; 40]);
+    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 fn playlists() -> HashMap<String, String> {

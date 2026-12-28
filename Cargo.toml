@@ -34,7 +34,7 @@ md-5 = "0.11"
 mdns-sd = { version = "0.23", default-features = false }
 plist = { version = "1.11", default-features = false }
 proptest = { version = "1.12", default-features = false, features = ["std"] }
-rustix = { version = "1", features = ["event", "time"] }
+rustix = { version = "1", features = ["event", "fs", "time"] }
 sha1 = "0.11"
 sha2 = "0.11"
 signal-hook = "0.4"

@@ -4,6 +4,7 @@
 //! no races between them. It never waits for the player.
 
 use crate::clock::SyncClock;
+use crate::dump::Dump;
 use crate::journal;
 use crate::player::{AudioFormat, Client, Host, Id, Player, VideoState};
 use crate::streams::{Audio, AudioSetup, Mirror, Timing};
@@ -103,6 +104,7 @@ pub struct Config {
     pub timeout: Option<Duration>,
     /// Initial volume, in the client's units.
     pub volume: f64,
+    pub dump: Arc<Dump>,
 }
 
 /// The way back to a client.
@@ -1013,6 +1015,7 @@ impl Session {
             mirror::Decoder::new(&streams.key, connection.unwrap_or(0)),
             Arc::clone(&streams.clock),
             Arc::clone(&self.player),
+            Arc::clone(&self.config.dump),
             Box::new(move || link.close()),
         )?;
         let port = mirror.port();
@@ -1057,6 +1060,7 @@ impl Session {
             &setup,
             Arc::clone(&streams.clock),
             Arc::clone(&self.player),
+            Arc::clone(&self.config.dump),
         )?;
         let reply = dictionary([
             ("dataPort", u64::from(audio.data_port()).into()),

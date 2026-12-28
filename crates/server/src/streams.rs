@@ -2,6 +2,7 @@
 //! has a thread, which ends when its handle is dropped.
 
 use crate::clock::{SyncClock, now};
+use crate::dump::Dump;
 use crate::player::{AudioFeed, AudioFormat, Frame, Id, Player, Sound, VideoFeed};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::io::{self, ErrorKind, Read};
@@ -133,6 +134,7 @@ impl Mirror {
         decoder: mirror::Decoder,
         clock: Arc<SyncClock>,
         player: Arc<dyn Player>,
+        dump: Arc<Dump>,
         on_failure: OnFailure,
     ) -> io::Result<Self> {
         let listener = listen(local)?;
@@ -143,6 +145,7 @@ impl Mirror {
             decoder,
             clock,
             player: Arc::clone(&player),
+            dump,
             feed: None,
             format: None,
         };
@@ -198,6 +201,7 @@ struct MirrorReceiver {
     decoder: mirror::Decoder,
     clock: Arc<SyncClock>,
     player: Arc<dyn Player>,
+    dump: Arc<Dump>,
     feed: Option<Box<dyn VideoFeed>>,
     format: Option<(mirror::Codec, mirror::Geometry)>,
 }
@@ -255,12 +259,16 @@ impl MirrorReceiver {
                     None => self.feed = self.player.open_video(self.id, codec, geometry),
                 }
             }
+            Event::Statistics(data) => self.dump.statistics(&data),
             Event::Paused(paused) => self.player.pause_stream(self.id, paused),
             Event::Frame {
                 data,
                 timestamp,
                 key,
             } => {
+                if let Some((codec, _)) = self.format {
+                    self.dump.video(&data, codec);
+                }
                 let remote = ntp::remote_time_from_video(timestamp);
                 let time = self.clock.local(remote, now());
                 let mut frame = Frame { data, time, key };
@@ -348,6 +356,7 @@ impl Audio {
         setup: &AudioSetup,
         clock: Arc<SyncClock>,
         player: Arc<dyn Player>,
+        dump: Arc<Dump>,
     ) -> io::Result<Self> {
         let data = UdpSocket::bind(setup.data)?;
         let control = UdpSocket::bind(setup.control)?;
@@ -364,6 +373,7 @@ impl Audio {
             client: setup.client,
             clock,
             player: Arc::clone(&player),
+            dump,
             feed: None,
             requests: 0,
             retry_at: 0,
@@ -418,6 +428,7 @@ struct AudioReceiver {
     client: SocketAddr,
     clock: Arc<SyncClock>,
     player: Arc<dyn Player>,
+    dump: Arc<Dump>,
     feed: Option<Box<dyn AudioFeed>>,
     requests: u16,
     /// When to ask the player again, after it refused or ended the stream.
@@ -568,6 +579,7 @@ impl AudioReceiver {
     }
 
     fn play(&mut self, packet: audio::Packet) {
+        self.dump.audio(&packet.data, self.format.codec);
         if self.feed.is_none() && now() >= self.retry_at {
             self.feed = self.player.open_audio(self.id, self.format);
             self.retry_at = now().saturating_add(self.retry_after);
